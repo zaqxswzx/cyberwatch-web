@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>CyberWatch 遙控</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<!--
+  手機（Android Chrome）用藍牙（Web Bluetooth）操作手錶。原始檔在 watch repo 的 web/，
+  scripts/publish_web.ps1 發布到公開 repo（GitHub Pages）。網址加 ?demo 是假手錶模式（沒有手錶也能測畫面）。
+  協定：一行一則 JSON，見 watch/phone_link.ino 開頭。
+-->
+<style>
+:root {
+  /* 跟著手錶目前的配色（連上後 applyThemeColors 改寫）；預設是 NEON */
+  --y: #ffef08; --c: #00f3ff; --p: #ff286b;
+  --bg: #000; --panel: #05090b; --line: #1d2a2e; --text: #d4eef3; --dim: #6b8790;
+  --mono: ui-monospace, "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; -webkit-tap-highlight-color: transparent; }
+body { min-height: 100vh;
+  background-image: repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 1px, transparent 1px 4px); }  /* 掃描線 */
+button, input, select { font-family: inherit; }
+[hidden] { display: none !important; }
+
+/* ---------- 頁首 ---------- */
+header { position: sticky; top: 0; z-index: 5; background: #000; border-bottom: 1px solid var(--line); }
+.top { max-width: 560px; margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 10px 14px 6px; }
+.logo { font: 700 19px/1 var(--mono); letter-spacing: 2px; color: var(--y);
+  text-shadow: -2px 0 var(--p), 2px 0 var(--c); white-space: nowrap; }  /* 錯位殘影，跟手錶 CYBER 風格一樣 */
+.tag { font: 700 11px/1 var(--mono); color: #000; background: var(--p); padding: 3px 5px; letter-spacing: 1px; }
+.conn { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#dot { width: 9px; height: 9px; border-radius: 50%; background: #33464c; flex: none; }
+[data-conn=ready] #dot { background: var(--c); box-shadow: 0 0 8px var(--c); }
+[data-conn=connecting] #dot { background: var(--y); }
+[data-conn=lost] #dot { background: var(--p); }
+nav { max-width: 560px; margin: 0 auto; display: flex; padding: 0 6px; }
+nav button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim);
+  padding: 8px 0 7px; font-size: 15px; }
+nav button.on { color: var(--y); border-bottom-color: var(--y); }
+
+/* ---------- 內容 ---------- */
+.wrap { max-width: 560px; margin: 0 auto; padding: 4px 14px 80px; }
+.card { position: relative; background: var(--panel); border: 1px solid var(--line); padding: 12px 14px; margin: 12px 0; }
+.card::before, .card::after { content: ""; position: absolute; width: 14px; height: 14px; border: solid var(--c); pointer-events: none; }
+.card::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }      /* 角括號 */
+.card::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+.card h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--y); }
+.card h3 small { font: 11px var(--mono); color: var(--dim); letter-spacing: 1px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.grid2 .card { margin: 0; }
+.grid2 + * { margin-top: 12px; }
+.big { font: 700 32px/1.15 var(--mono); color: var(--c); white-space: nowrap; }
+.sub { font-size: 13px; color: var(--dim); }
+.bar { height: 6px; background: #142024; margin: 8px 0 4px; }
+.bar i { display: block; height: 100%; width: 0; background: var(--c); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0; font-size: 15px; }
+dt { color: var(--dim); }
+dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.mono { font-family: var(--mono); }
+.note { font-size: 13px; color: var(--dim); margin: 8px 0 0; }
+.warn { border: 1px solid var(--p); color: #ffd3de; padding: 10px 12px; font-size: 14px; margin-top: 10px; }
+ol { margin: 0; padding-left: 22px; }
+ol li { margin: 4px 0; }
+b.k { color: var(--c); font-weight: 600; }
+a { color: var(--c); }
+
+/* ---------- 按鈕 ---------- */
+.btn { --cut: 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0;
+  background: var(--y); color: #000; font-size: 15px; font-weight: 600; padding: 12px 18px; cursor: pointer;
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+.btn.c { background: var(--c); }
+.btn.ghost { background: #10201f; color: var(--c); }
+.btn.sm { --cut: 7px; padding: 7px 12px; font-size: 14px; }
+.btn.wide { width: 100%; }
+.btn:disabled { background: #1a2427; color: #4c5e63; cursor: default; }
+.row { display: flex; gap: 10px; align-items: center; }
+.row > .btn { flex: 1; }
+
+/* 風格 / 配色格子：選中的整格實心 + 黑字（跟手錶 THEME 頁一樣） */
+.cells { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.cells.c3 { grid-template-columns: repeat(3, 1fr); }
+.cell { position: relative; background: #081114; border: 1px solid var(--line); color: var(--text);
+  padding: 9px 6px; text-align: center; font-size: 13px; cursor: pointer; }
+.cell b { display: block; font: 700 13px/1.4 var(--mono); letter-spacing: 1px; color: var(--c); }
+.cell.on { background: var(--fill, var(--y)); border-color: var(--fill, var(--y)); color: #000; }
+.cell.on b { color: #000; }
+.cell:disabled { opacity: .45; cursor: default; }
+.sw { display: flex; height: 10px; margin-bottom: 6px; }
+.sw i { flex: 1; }
+.cell.on .sw { outline: 1px solid #000; }
+
+/* 兩三個選項的切換 */
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+.seg button { background: #081114; border: 1px solid var(--line); color: var(--text); padding: 10px 4px; font-size: 14px; cursor: pointer; }
+.seg button.on { background: var(--c); border-color: var(--c); color: #000; font-weight: 600; }
+.seg button:disabled { opacity: .45; cursor: default; }
+select { width: 100%; background: #081114; color: var(--text); border: 1px solid var(--line); padding: 10px; font-size: 15px; border-radius: 0; }
+input[type=range] { flex: 1; accent-color: var(--y); height: 28px; }
+.val { font: 700 20px var(--mono); color: var(--y); min-width: 3.4em; text-align: right; }
+
+details.card summary { cursor: pointer; color: var(--dim); font-size: 14px; }
+#log { font: 11px/1.45 var(--mono); color: #8fb3bb; white-space: pre-wrap; word-break: break-all; max-height: 320px; overflow: auto; margin: 8px 0 0; }
+footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; }
+
+#toast { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  width: max-content; max-width: 92vw; background: #0b1417; border: 1px solid var(--c); color: var(--text);
+  padding: 10px 14px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9; }
+#toast.show { opacity: 1; }
+#toast.err { border-color: var(--p); color: #ffd3de; }
+</style>
+</head>
+<body data-conn="idle">
+<header>
+  <div class="top">
+    <span class="logo">CYBERWATCH</span><span class="tag" id="demoTag" hidden>DEMO</span>
+    <div class="conn"><i id="dot"></i><span id="connText">未連線</span>
+      <button class="btn sm" id="connBtn">連線</button></div>
+  </div>
+  <nav id="tabs">
+    <button data-tab="status" class="on">狀態</button>
+    <button data-tab="settings">設定</button>
+  </nav>
+</header>
+
+<div class="wrap">
+<main>
+  <!-- ===================== 狀態 ===================== -->
+  <section id="tab-status">
+    <div class="card" id="intro">
+      <h3>開始使用 <small>SETUP</small></h3>
+      <ol>
+        <li>手錶：<b class="k">SETTINGS</b> 把 <b class="k">BLUETOOTH</b> 打開。</li>
+        <li>手機：藍牙設定裡配對 <b class="k">CyberWatch</b>，手錶上按 <b class="k">ALLOW</b>。</li>
+        <li>按右上角「連線」，在清單裡選 CyberWatch。</li>
+      </ol>
+      <p class="note">手錶韌體更新後連不上（找不到控制服務）：先在手機藍牙設定「忘記」CyberWatch，再重新配對。</p>
+      <div class="warn" id="unsupported" hidden>這個瀏覽器不能用藍牙。請用 <b>Android 手機的 Chrome</b> 開這個網頁（iPhone 不支援）。
+        在電腦上可以開<a href="?demo">示範模式</a>看畫面。</div>
+      <div class="row" style="margin-top:12px"><button class="btn ghost" id="pickBtn">選擇手錶</button></div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h3>電量 <small>BATTERY</small></h3>
+        <div class="big" id="batPct">--</div>
+        <div class="bar"><i id="batBar"></i></div>
+        <div class="sub" id="batSub">&nbsp;</div>
+      </div>
+      <div class="card">
+        <h3>手錶時間 <small>CLOCK</small></h3>
+        <div class="big" id="wTime">--:--:--</div>
+        <div class="sub" id="wDate">&nbsp;</div>
+        <div class="sub" id="wDrift">&nbsp;</div>
+      </div>
+    </div>
+    <button class="btn wide" id="syncBtn" data-need>用手機時間校時</button>
+
+    <div class="card">
+      <h3>Wi-Fi <small>NETWORK</small></h3>
+      <dl>
+        <dt>狀態</dt><dd id="wfState">—</dd>
+        <dt>網路</dt><dd id="wfSsid">—</dd>
+        <dt>IP</dt><dd class="mono" id="wfIp">—</dd>
+        <dt>上次網路校時</dt><dd class="mono" id="wfNtp">—</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h3>手錶 <small>SYSTEM</small></h3>
+      <dl>
+        <dt>目前畫面</dt><dd id="wApp">—</dd>
+        <dt>螢幕</dt><dd id="wLock">—</dd>
+        <dt>計時器</dt><dd id="wTimer">—</dd>
+        <dt>開機多久</dt><dd id="wUp">—</dd>
+        <dt>可用記憶體</dt><dd class="mono" id="wHeap">—</dd>
+        <dt>韌體</dt><dd class="mono" id="wFw">—</dd>
+      </dl>
+    </div>
+
+    <details class="card" id="logBox">
+      <summary>通訊紀錄</summary>
+      <pre id="log"></pre>
+    </details>
+  </section>
+
+  <!-- ===================== 設定 ===================== -->
+  <section id="tab-settings" hidden>
+    <p class="note" id="setHint">連上手錶後才能改設定。</p>
+    <div class="card">
+      <h3>亮度 <small>BRIGHTNESS</small></h3>
+      <div class="row"><input type="range" id="bri" min="20" max="100" step="10" value="40" data-need><span class="val" id="briVal">--</span></div>
+    </div>
+    <div class="card">
+      <h3>介面風格 <small>STYLE</small></h3>
+      <div class="cells" id="styles"></div>
+    </div>
+    <div class="card">
+      <h3>配色 <small>COLOR</small></h3>
+      <div class="cells c3" id="themes"></div>
+    </div>
+    <div class="card">
+      <h3>自動鎖定 <small>LOCK</small></h3>
+      <div class="seg" data-key="stay"><button data-v="0" data-need>15 秒自動鎖定</button><button data-v="1" data-need>STAY ON 不鎖定</button></div>
+    </div>
+    <div class="card">
+      <h3>Wi-Fi <small>NETWORK</small></h3>
+      <div class="seg" data-key="wifi"><button data-v="0" data-need>關</button><button data-v="1" data-need>開</button></div>
+      <p class="note">要連哪個網路，在手錶 SETTINGS → WIFI 頁按 SETUP 用手機設定。</p>
+    </div>
+    <div class="card">
+      <h3>計時器鬧鈴 <small>ALARM</small></h3>
+      <div class="seg" data-key="am"><button data-v="0" data-need>閃 3 秒</button><button data-v="1" data-need>閃 1 分鐘</button></div>
+    </div>
+    <div class="card">
+      <h3>錶面捷徑 <small>SHORTCUT</small></h3>
+      <select id="short" data-need><option value="255">（沒有）</option></select>
+      <p class="note">錶面下方左邊那格按鈕開哪個 App（在手錶 App 選單長按也可以設）。</p>
+    </div>
+    <p class="note">藍牙只能在手錶上關（關了網頁就斷線）。</p>
+  </section>
+</main>
+<footer>CyberWatch 網頁 <span id="pageVer"></span> · <a id="demoLink" href="?demo">示範模式</a></footer>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+// ===== 協定（要跟 watch/ble_ctrl.h、watch/phone_link.ino 一致） =====
+const SVC = 'e2a90001-e7dd-4e57-959a-1711da31423d';
+const RX  = 'e2a90002-e7dd-4e57-959a-1711da31423d';  // 手機 → 手錶（write）
+const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（notify）
+const PROTO = 1;
+const PAGE_VER = '2026-12-08';
+const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒
+const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const enc = new TextEncoder();
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const pad2 = n => String(n).padStart(2, '0');
+// 手錶的顏色是 RGB565
+const c565 = v => `rgb(${Math.round((v >> 11 & 31) * 255 / 31)},${Math.round((v >> 5 & 63) * 255 / 63)},${Math.round((v & 31) * 255 / 31)})`;
+
+const STYLE_ZH = { CYBER: '賽博龐克', WIZARD: '魔法學院', HUD: '抬頭顯示', MINIMAL: '極簡', CORNER: '角落小生物' };
+const APP_ZH = { TIMER: '計時器', REMOTE: '遙控', MEDIA: '影片', MUSIC: '音樂', SETTINGS: '設定', THEME: '主題', TASKS: '任務' };
+const WIFI_PH = ['關閉', '還沒設定網路', '連線中', '已連線', '密碼錯誤', '找不到網路', '連線失敗', '設定模式'];  // WifiPhase
+const TIMER_ST = ['待命', '倒數中', '暫停', '時間到（響鈴中）', '時間到了沒按掉'];                     // TimerState
+const WEEK = '日一二三四五六';
+
+// 手錶回的錯誤
+class WatchError extends Error {}
+const ERR_ZH = {
+  'bad json': '手錶看不懂（格式錯誤）', 'unknown op': '手錶韌體太舊，不支援這個功能', 'bad time': '時間不正確',
+  'rtc write failed': '手錶時鐘寫入失敗', 'bad style': '沒有這個風格', 'bad theme': '沒有這個配色',
+  'bad shortcut': '沒有這個 App', 'line dropped': '資料太長或傳輸時掉了'
+};
+function errText(e) {
+  if (e instanceof WatchError) return ERR_ZH[e.message] || e.message;
+  const m = String(e && e.message || e);
+  if (m === 'NO_SERVICE') return '找不到控制服務：在手機藍牙設定「忘記」CyberWatch 再重新配對（或手錶韌體太舊）';
+  if (/timeout/i.test(m)) return '手錶沒有回應';
+  if (/auth|secur|encrypt|insufficient/i.test(m)) return '需要配對：在手機藍牙設定配對 CyberWatch';
+  if (/disconnect|not connected/i.test(m)) return '已斷線';
+  return m;
+}
+
+// ===== 傳輸：藍牙 =====
+class BleLink {
+  constructor(dev) { this.dev = dev; this.onLine = null; }
+  async open() {
+    const server = await this.dev.gatt.connect();
+    let svc;
+    try { svc = await server.getPrimaryService(SVC); } catch (e) { throw new Error('NO_SERVICE'); }
+    this.rx = await svc.getCharacteristic(RX);
+    this.tx = await svc.getCharacteristic(TX);
+    this.dec = new TextDecoder();
+    this.buf = '';
+    this.onNotify = ev => this.feed(ev.target.value);
+    this.tx.addEventListener('characteristicvaluechanged', this.onNotify);
+    await this.tx.startNotifications();
+  }
+  // 手錶一包最多 MTU−3 bytes，一行可能分好幾包，UTF-8 也可能切在字中間
+  feed(dv) {
+    this.buf += this.dec.decode(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), { stream: true });
+    let k;
+    while ((k = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, k);
+      this.buf = this.buf.slice(k + 1);
+      if (line.trim() && this.onLine) this.onLine(line);
+    }
+  }
+  async writeLine(s) {
+    const bytes = enc.encode(s + '\n');
+    for (let off = 0; off < bytes.length; off += WRITE_CHUNK) {
+      const part = bytes.slice(off, off + WRITE_CHUNK);
+      if (this.rx.writeValueWithResponse) await this.rx.writeValueWithResponse(part);
+      else await this.rx.writeValue(part);
+    }
+  }
+  close() {
+    if (this.tx && this.onNotify) this.tx.removeEventListener('characteristicvaluechanged', this.onNotify);
+    if (this.dev.gatt.connected) this.dev.gatt.disconnect();
+  }
+}
+
+// ===== 傳輸：假手錶（?demo） =====
+const DEMO_HELLO = {
+  proto: 1, fw: 'Dec  8 2026 15:02:13 (demo)', mtu: 256,
+  apps: [[2, 'TIMER'], [3, 'REMOTE'], [5, 'MEDIA'], [6, 'MUSIC'], [4, 'SETTINGS'], [7, 'THEME']],
+  styles: ['CYBER', 'WIZARD', 'HUD', 'MINIMAL', 'CORNER'],
+  themes: [['NORMAL', 57116, 65535, 17599], ['NEON', 65377, 1951, 63821], ['OUTRUN', 64741, 63988, 35679],
+           ['ARCTIC', 61375, 24159, 15199], ['RONIN', 64896, 63847, 63390], ['TOXIC', 49120, 49759, 64448],
+           ['BRASS', 58697, 64581, 15860], ['ARCANE', 58826, 63256, 49543], ['PASTEL', 65233, 36509, 62808]]
+};
+class DemoLink {
+  constructor() {
+    this.onLine = null;
+    this.t0 = Date.now();
+    this.offset = 37000;  // 手錶快 37 秒（測自動校時）
+    this.timerEnd = Date.now() + 1000 * 754;
+    this.set = { bri: 40, style: 0, theme: 1, stay: 1, wifi: 1, am: 0, short: 2 };
+  }
+  async open() { await sleep(500); }
+  async writeLine(s) {
+    const m = JSON.parse(s);
+    await sleep(40);
+    setTimeout(() => this.reply(m), 60 + Math.random() * 140);
+  }
+  close() {}
+  fmt(d) {
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+  reply(m) {
+    const r = { i: m.i };
+    const s = this.set;
+    if (m.op === 'hello') Object.assign(r, DEMO_HELLO);
+    else if (m.op === 'status') Object.assign(r, {
+      bat: 76, plug: 0, chg: 0, full: 0, mv: 3987, time: this.fmt(new Date(Date.now() + this.offset)),
+      wifi: s.wifi ? { en: 1, ph: 3, ssid: 'HomeWiFi', ip: '192.168.1.23', ntp: '09:12' } : { en: 0, ph: 0, ssid: 'HomeWiFi' },
+      app: 0, lock: 0, tmr: { st: 1, sec: Math.max(0, Math.round((this.timerEnd - Date.now()) / 1000)) },
+      set: { ...s }, heap: 239064, up: Math.round((Date.now() - this.t0) / 1000) + 3725
+    });
+    else if (m.op === 'time') {
+      const t = new Date(m.y, m.mo - 1, m.d, m.h, m.mi, m.s);
+      r.drift = Math.round((Date.now() + this.offset - t.getTime()) / 1000);
+      this.offset = t.getTime() - Date.now();
+    } else if (m.op === 'set') {
+      if (m.style != null && !(m.style >= 0 && m.style < 5)) r.err = 'bad style';
+      else if (m.theme != null && !(m.theme >= 0 && m.theme < 9)) r.err = 'bad theme';
+      else {
+        for (const k of ['style', 'theme', 'stay', 'wifi', 'am', 'short']) if (m[k] != null) s[k] = +m[k];
+        if (m.bri != null) s.bri = Math.min(100, Math.max(20, m.bri));
+        r.set = { ...s };
+      }
+    } else r.err = 'unknown op';
+    if (!r.err) r.ok = 1;
+    this.onLine && this.onLine(JSON.stringify(r));
+  }
+}
+
+// ===== 請求 / 回應 =====
+const app = {
+  state: 'idle',     // idle 沒連過 | connecting | ready | lost 斷線（可以直接重新連線）
+  dev: null, link: null, hello: null, status: null, set: null,
+  offset: null,      // 手錶時間 − 手機時間（毫秒）
+  autoSynced: false, userClosed: false, retry: 0, retryTimer: 0
+};
+let nextId = 1;
+const pending = new Map();
+let queue = Promise.resolve();
+
+// 一次只送一則，收到回應才送下一則。args 可以是函式（輪到它才產生，校時用）
+function request(op, args) {
+  const run = async () => {
+    const link = app.link;
+    if (!link) throw new Error('not connected');
+    const a = typeof args === 'function' ? await args() : (args || {});
+    const i = nextId++;
+    const line = JSON.stringify({ i, op, ...a });
+    log('→ ' + line);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { pending.delete(i); reject(new Error('timeout')); }, REQ_TIMEOUT);
+      pending.set(i, { resolve, reject, timer });
+      link.writeLine(line).catch(e => {
+        if (!pending.has(i)) return;
+        clearTimeout(timer);
+        pending.delete(i);
+        reject(e);
+      });
+    });
+  };
+  const p = queue.then(run, run);
+  queue = p.catch(() => {});
+  return p;
+}
+
+function onLine(line) {
+  log('← ' + line);
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  if (m.ev) { onEvent(m); return; }
+  let id = m.i;
+  // 手錶讀不懂的那一則沒有 id（-1）：一次只送一則，就是在等的那一則
+  if (!pending.has(id) && id === -1 && pending.size === 1) id = pending.keys().next().value;
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  clearTimeout(p.timer);
+  if (m.err) p.reject(new WatchError(m.err));
+  else p.resolve(m);
+}
+
+function failAll(reason) {
+  for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error(reason)); }
+  pending.clear();
+}
+
+// 手錶主動送的事件（之後的任務清單用）
+function onEvent(m) {}
+
+// ===== 連線 =====
+function withTimeout(p, ms, msg) {
+  let t;
+  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg)), ms); })]).finally(() => clearTimeout(t));
+}
+
+async function pickAndConnect() {
+  if (DEMO) return connect(null, false);
+  if (!navigator.bluetooth) { $('#unsupported').hidden = false; toast('這個瀏覽器不能用藍牙', true); return; }
+  let dev;
+  try {
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'CyberWatch' }], optionalServices: [SVC] });
+  } catch (e) {
+    if (e.name !== 'NotFoundError') toast(errText(e), true);  // NotFoundError = 使用者按取消
+    return;
+  }
+  return connect(dev, false);
+}
+
+async function connect(dev, quiet) {
+  if (app.state === 'connecting') return false;
+  clearTimeout(app.retryTimer);
+  dropLink();
+  app.userClosed = false;
+  setState('connecting');
+  try {
+    let link;
+    if (DEMO) link = new DemoLink();
+    else {
+      if (app.dev !== dev) {
+        if (app.dev) app.dev.removeEventListener('gattserverdisconnected', onGattDisconnected);
+        app.dev = dev;
+        dev.addEventListener('gattserverdisconnected', onGattDisconnected);
+      }
+      link = new BleLink(dev);
+    }
+    link.onLine = onLine;
+    app.link = link;
+    await withTimeout(link.open(), 15000, 'timeout');
+    const h = await request('hello');
+    if (h.proto !== PROTO) toast(h.proto > PROTO ? '手錶韌體比網頁新：請重新整理網頁' : '手錶韌體比網頁舊：有些功能不能用', true);
+    app.hello = h;
+    buildSettingsUi();
+    app.retry = 0;
+    app.autoSynced = false;
+    setState('ready');
+    if (!quiet) toast('已連線');
+    await refreshStatus();
+    return true;
+  } catch (e) {
+    dropLink();
+    setState(app.dev || DEMO ? 'lost' : 'idle');
+    if (!quiet) toast('連線失敗：' + errText(e), true);
+    return false;
+  }
+}
+
+// 丟掉目前的連線（沒送完的請求都算失敗）
+function dropLink() {
+  const l = app.link;
+  app.link = null;
+  failAll('disconnected');
+  if (l) try { l.close(); } catch {}
+}
+
+function disconnect() {
+  app.userClosed = true;
+  clearTimeout(app.retryTimer);
+  dropLink();
+  setState('lost');
+}
+
+function onGattDisconnected() {
+  if (!app.link) return;  // 自己關的
+  dropLink();
+  setState('lost');
+  toast('手錶斷線了', true);
+  if (!app.userClosed) { app.retry = 0; scheduleReconnect(); }
+}
+
+// 斷線後自動重連幾次（手錶待機醒來會重開機，手機要幾秒才重新連上）
+const RETRY_MS = [2000, 5000, 10000, 20000, 30000];
+function scheduleReconnect() {
+  clearTimeout(app.retryTimer);
+  if (app.retry >= RETRY_MS.length || document.hidden || !app.dev) return;
+  app.retryTimer = setTimeout(async () => {
+    app.retry++;
+    if (app.state === 'lost' && !(await connect(app.dev, true))) scheduleReconnect();
+  }, RETRY_MS[app.retry]);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (app.state === 'lost' && app.dev && !app.userClosed) { app.retry = 0; scheduleReconnect(); }
+  if (app.state === 'ready') refreshStatus();
+});
+
+// 之前允許過的手錶：打開網頁就自動連（Chrome 有 getDevices 才行）
+async function autoConnect() {
+  if (DEMO || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+  try {
+    const devs = await navigator.bluetooth.getDevices();
+    const d = devs.find(x => (x.name || '').startsWith('CyberWatch'));
+    if (!d) return;
+    app.dev = d;
+    d.addEventListener('gattserverdisconnected', onGattDisconnected);
+    setState('lost');
+    if (!(await connect(d, true))) toast('自動連線失敗，按「重新連線」或「選擇手錶」', true);
+  } catch {}
+}
+
+function setState(s) {
+  app.state = s;
+  document.body.dataset.conn = s;
+  $('#connText').textContent = { idle: '未連線', connecting: '連線中…', ready: '已連線', lost: '已斷線' }[s];
+  const b = $('#connBtn');
+  b.textContent = s === 'ready' ? '中斷' : s === 'connecting' ? '連線中' : (app.dev || DEMO) && s === 'lost' ? '重新連線' : '連線';
+  b.disabled = s === 'connecting';
+  $$('[data-need]').forEach(el => { el.disabled = s !== 'ready'; });
+  $('#intro').hidden = s === 'ready';
+  $('#pickBtn').disabled = s === 'connecting';
+  $('#setHint').hidden = s === 'ready';
+}
+
+// ===== 狀態 =====
+let statusBusy = false;
+async function refreshStatus() {
+  if (app.state !== 'ready' || statusBusy) return;
+  statusBusy = true;
+  try {
+    const t0 = Date.now();
+    const st = await request('status');
+    const t1 = Date.now();
+    app.status = st;
+    if (st.time) {
+      const [d, t] = st.time.split(' ');
+      const [y, mo, dd] = d.split('-').map(Number);
+      const [h, mi, s] = t.split(':').map(Number);
+      // 手錶時間只到秒，取那一秒的中間；收到時間取來回的中間
+      app.offset = new Date(y, mo - 1, dd, h, mi, s).getTime() + 500 - (t0 + t1) / 2;
+    }
+    if (st.set) applySettings(st.set);
+    renderStatus();
+    if (!app.autoSynced && app.offset != null && Math.abs(app.offset) > 2000) {
+      app.autoSynced = true;  // 每次連線只自動校一次
+      await syncTime(true);
+    }
+  } catch (e) {
+    if (app.state === 'ready') toast('讀取狀態失敗：' + errText(e), true);
+  } finally {
+    statusBusy = false;
+  }
+}
+setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
+
+function fmtDur(sec) {
+  if (sec == null) return '—';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  if (d) return `${d} 天 ${h} 小時`;
+  if (h) return `${h} 小時 ${m} 分`;
+  return `${m} 分 ${sec % 60} 秒`;
+}
+const fmtMmSs = sec => `${Math.floor(sec / 60)}:${pad2(sec % 60)}`;
+
+function appName(id) {
+  if (id === 0) return '錶面';
+  if (id === 1) return 'App 選單';
+  const a = (app.hello && app.hello.apps || []).find(x => x[0] === id);
+  return a ? `${a[1]}${APP_ZH[a[1]] ? '（' + APP_ZH[a[1]] + '）' : ''}` : `#${id}`;
+}
+
+function renderStatus() {
+  const s = app.status;
+  if (!s) return;
+  const pct = s.bat;
+  $('#batPct').textContent = pct >= 0 ? pct + '%' : '--';
+  $('#batBar').style.width = Math.max(0, pct) + '%';
+  $('#batSub').textContent = pct === -1 ? '沒有電池' : pct === -2 ? '讀取中' :
+    (s.full ? '已充飽' : s.chg ? '充電中' : s.plug ? '插著電' : '用電池') + (s.mv ? ` · ${(s.mv / 1000).toFixed(2)} V` : '');
+  const w = s.wifi || {};
+  $('#wfState').textContent = w.en ? (WIFI_PH[w.ph] || '?') : '關閉';
+  $('#wfSsid').textContent = w.ssid || '（還沒設定）';
+  $('#wfIp').textContent = w.ip || '—';
+  $('#wfNtp').textContent = w.ntp || '—';
+  $('#wApp').textContent = appName(s.app);
+  $('#wLock').textContent = s.lock ? '鎖定中' : '使用中';
+  const tm = s.tmr || {};
+  $('#wTimer').textContent = (TIMER_ST[tm.st] || '—') +
+    (tm.st === 0 ? ` · ${fmtMmSs(tm.sec)}` : tm.st === 1 || tm.st === 2 ? ` · 剩 ${fmtMmSs(tm.sec)}` : '');
+  $('#wUp').textContent = fmtDur(s.up);
+  $('#wHeap').textContent = s.heap ? Math.round(s.heap / 1024) + ' KB' : '—';
+  $('#wFw').textContent = app.hello ? String(app.hello.fw).replace(/\s+/g, ' ') : '—';
+  tickClock();
+}
+
+// 手錶時間每秒自己走（用上次讀到的差距推算）
+function tickClock() {
+  if (app.offset == null || app.state !== 'ready') return;
+  const d = new Date(Date.now() + app.offset);
+  $('#wTime').textContent = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  $('#wDate').textContent = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}（${WEEK[d.getDay()]}）`;
+  const dr = Math.round(app.offset / 1000);
+  $('#wDrift').textContent = dr === 0 ? '跟手機一樣' : `比手機${dr > 0 ? '快' : '慢'} ${Math.abs(dr)} 秒`;
+}
+setInterval(tickClock, 250);
+
+async function syncTime(auto) {
+  try {
+    const r = await request('time', async () => {
+      await sleep(1000 - Date.now() % 1000 + 5);  // 等到下一個整秒才送
+      const t = new Date();
+      return { y: t.getFullYear(), mo: t.getMonth() + 1, d: t.getDate(), h: t.getHours(), mi: t.getMinutes(), s: t.getSeconds() };
+    });
+    const d = r.drift;
+    toast((auto ? '自動校時：' : '已校時：') + (d == null ? '完成' : d === 0 ? '本來就準' : `本來${d > 0 ? '快' : '慢'} ${Math.abs(d)} 秒`));
+    app.offset = 0;
+    tickClock();
+  } catch (e) {
+    toast('校時失敗：' + errText(e), true);
+  }
+}
+
+// ===== 設定 =====
+function buildSettingsUi() {
+  const h = app.hello;
+  const st = $('#styles');
+  st.innerHTML = '';
+  (h.styles || []).forEach((name, i) => {
+    const b = document.createElement('button');
+    b.className = 'cell';
+    b.dataset.need = '';
+    b.dataset.i = i;
+    b.innerHTML = `<b>${esc(name)}</b>${esc(STYLE_ZH[name] || '')}`;
+    b.onclick = () => sendSet({ style: i });
+    st.appendChild(b);
+  });
+  const th = $('#themes');
+  th.innerHTML = '';
+  (h.themes || []).forEach(([name, y, c, p], i) => {
+    const b = document.createElement('button');
+    b.className = 'cell';
+    b.dataset.need = '';
+    b.dataset.i = i;
+    b.style.setProperty('--fill', c565(y));
+    b.innerHTML = `<span class="sw"><i style="background:${c565(y)}"></i><i style="background:${c565(c)}"></i><i style="background:${c565(p)}"></i></span><b>${esc(name)}</b>`;
+    b.onclick = () => sendSet({ theme: i });
+    th.appendChild(b);
+  });
+  $('#short').innerHTML = '<option value="255">（沒有）</option>' +
+    (h.apps || []).map(([id, name]) => `<option value="${id}">${esc(name)}${APP_ZH[name] ? ' ' + APP_ZH[name] : ''}</option>`).join('');
+  if (app.set) applySettings(app.set);
+}
+
+function applySettings(set) {
+  app.set = set;
+  $('#bri').value = set.bri;
+  $('#briVal').textContent = set.bri + '%';
+  $$('#styles .cell').forEach(b => b.classList.toggle('on', +b.dataset.i === set.style));
+  $$('#themes .cell').forEach(b => b.classList.toggle('on', +b.dataset.i === set.theme));
+  $$('.seg').forEach(seg => {
+    const v = set[seg.dataset.key];
+    seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.v === v));
+  });
+  $('#short').value = String(set.short);
+  applyThemeColors(set.theme);
+}
+
+// 網頁的顏色跟著手錶的配色
+function applyThemeColors(i) {
+  const t = app.hello && app.hello.themes && app.hello.themes[i];
+  if (!t) return;
+  const r = document.documentElement.style;
+  r.setProperty('--y', c565(t[1]));
+  r.setProperty('--c', c565(t[2]));
+  r.setProperty('--p', c565(t[3]));
+}
+
+async function sendSet(obj) {
+  if (app.set) applySettings({ ...app.set, ...obj });  // 先顯示，手錶回來再以手錶為準
+  try {
+    const r = await request('set', obj);
+    applySettings(r.set);
+  } catch (e) {
+    toast('設定失敗：' + errText(e), true);
+    if (app.status && app.status.set) applySettings(app.status.set);
+  }
+}
+
+// ===== 畫面 =====
+let toastTimer = 0;
+function toast(msg, err) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = err ? 'err' : ''; }, err ? 5000 : 2600);
+}
+
+const logLines = [];
+function log(s) {
+  logLines.push(`${new Date().toTimeString().slice(0, 8)} ${s.length > 400 ? s.slice(0, 400) + '…' : s}`);
+  if (logLines.length > 100) logLines.shift();
+  if ($('#logBox').open) $('#log').textContent = logLines.join('\n');
+}
+$('#logBox').addEventListener('toggle', () => { $('#log').textContent = logLines.join('\n'); });
+
+function showTab(t) {
+  if (!$('#tab-' + t)) t = 'status';
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  $$('main > section').forEach(s => { s.hidden = s.id !== 'tab-' + t; });
+  sessionStorage.setItem('tab', t);
+}
+$$('#tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+
+$('#connBtn').onclick = () => {
+  if (app.state === 'ready') disconnect();
+  else if (app.state === 'lost' && (app.dev || DEMO)) connect(app.dev, false);  // 不用再選一次
+  else pickAndConnect();
+};
+$('#pickBtn').onclick = () => pickAndConnect();
+$('#syncBtn').onclick = async () => {
+  $('#syncBtn').disabled = true;
+  await syncTime(false);
+  $('#syncBtn').disabled = app.state !== 'ready';
+};
+$('#bri').oninput = () => { $('#briVal').textContent = $('#bri').value + '%'; };
+$('#bri').onchange = () => sendSet({ bri: +$('#bri').value });
+$$('.seg').forEach(seg => seg.querySelectorAll('button').forEach(b => {
+  b.onclick = () => sendSet({ [seg.dataset.key]: +b.dataset.v });
+}));
+$('#short').onchange = () => sendSet({ short: +$('#short').value });
+
+// ===== 開始 =====
+$('#pageVer').textContent = 'v' + PAGE_VER;
+if (DEMO) {
+  $('#demoTag').hidden = false;
+  $('#demoLink').textContent = '離開示範模式';
+  $('#demoLink').href = location.pathname;
+} else if (!navigator.bluetooth) {
+  $('#unsupported').hidden = false;
+}
+showTab(sessionStorage.getItem('tab') || 'status');
+setState('idle');
+if (DEMO) connect(null, false);
+else autoConnect();
+</script>
+</body>
+</html>
