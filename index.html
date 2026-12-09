@@ -123,6 +123,12 @@ input:disabled { opacity: .5; }
 .colors button { background: #000; border: 1px solid var(--line); padding: 9px 0; font: 700 17px/1 system-ui, sans-serif; cursor: pointer; }
 .colors button.on { border: 2px solid currentColor; padding: 8px 0; box-shadow: inset 0 0 10px currentColor; }
 .colors button:disabled { opacity: .45; cursor: default; }
+/* App 順序 */
+#appOrder .no { font: 700 13px/1 var(--mono); color: var(--dim); min-width: 2em; }
+#appOrder .it { min-height: 44px; padding: 6px 0; }
+#appOrder .it .main { cursor: default; }
+#appOrder .btn { min-width: 3em; }
+#appOrder li.page { font-size: 12px; color: var(--dim); padding: 6px 0 2px; letter-spacing: 1px; }
 
 /* 清單（任務、倒數日） */
 .list { list-style: none; margin: 0; padding: 0; }
@@ -243,24 +249,21 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <p class="note need-hint">連上手錶後才能改。</p>
     <div class="warn old-fw" hidden>手錶韌體太舊，沒有這個功能：請更新手錶韌體。</div>
     <div class="card">
-      <h3>錶面最上面那列 <small>TOP ROW</small></h3>
+      <h3>錶面日期下面那列 <small>INFO ROW</small></h3>
       <div class="seg" data-key="top"><button data-v="0" data-need>DAY / WK</button><button data-v="1" data-need>文字</button><button data-v="2" data-need>倒數日</button></div>
       <p class="note" id="topNote"></p>
     </div>
     <div class="card">
       <h3>錶面文字 <small>TEXT</small></h3>
       <input type="text" id="noteIn" placeholder="想放在錶面上的字" enterkeyhint="send" autocomplete="off" data-need>
-      <div class="colors" id="noteColors">
-        <button data-c="0" style="color:var(--c)" data-need aria-label="顏色 1">字</button>
-        <button data-c="1" style="color:var(--y)" data-need aria-label="顏色 2">字</button>
-        <button data-c="2" style="color:var(--p)" data-need aria-label="顏色 3">字</button>
-      </div>
+      <div class="colors" id="noteColors"></div>
+      <p class="note">第一排的顏色跟著手錶的配色變，下面是固定顏色。點一下手錶上的字就換顏色。</p>
       <div class="pv"><canvas id="notePv" hidden></canvas><span>手錶上的樣子</span></div>
       <div class="meter"><span id="noteMeter"></span></div>
       <div class="row" style="margin-top:8px"><button class="btn" id="noteSend" data-need>傳到錶面</button><button class="btn ghost" id="noteClear" data-need>清除</button></div>
       <p class="note" id="noteNow"></p>
     </div>
-    <p class="note">中文由手機畫成點陣圖再傳給手錶，顏色跟著手錶的配色。手錶上一行最多約 11 個中文字。</p>
+    <p class="note">中文由手機畫成點陣圖再傳給手錶。字跟任務一樣大，手錶上一行最多約 9 個中文字。</p>
   </section>
 
   <!-- ===================== 倒數日 ===================== -->
@@ -337,6 +340,11 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <select id="short" data-need><option value="255">（沒有）</option></select>
       <p class="note">錶面下方左邊那格按鈕開哪個 App（在手錶 App 選單長按也可以設）。</p>
     </div>
+    <div class="card">
+      <h3>App 順序 <small>APP ORDER</small></h3>
+      <ul class="list" id="appOrder"></ul>
+      <p class="note">手錶 App 選單的排列，一頁 6 個。點 ↑ ↓ 手錶馬上換。</p>
+    </div>
     <p class="note">藍牙只能在手錶上關（關了網頁就斷線）。</p>
   </section>
 </main>
@@ -351,8 +359,10 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
 const SVC = 'e2a90001-e7dd-4e57-959a-1711da31423d';
 const RX  = 'e2a90002-e7dd-4e57-959a-1711da31423d';  // 手機 → 手錶（write）
 const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（notify）
-const PROTO = 3;            // 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務；3：任務的字變大（可以兩行）
-const PAGE_VER = '2026-12-08.3';
+// 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務；3：任務的字變大（可以兩行）；
+// 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）
+const PROTO = 4;
+const PAGE_VER = '2026-12-09.1';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -384,6 +394,7 @@ const ERR_ZH = {
   'no such day': '找不到這個倒數日（可能已經刪掉了）', 'no such task': '找不到這個任務（可能已經刪掉了）',
   'too many': '已經到上限了', 'bad order': '順序不對（清單可能在別的地方改過了）'
 };
+const TILES_PER_PAGE = 6;   // 手錶 App 選單一頁幾個（app_launcher.ino）
 function errText(e) {
   if (e instanceof WatchError) return ERR_ZH[e.message] || e.message;
   const m = String(e && e.message || e);
@@ -436,14 +447,15 @@ class BleLink {
 // ===== 傳輸：假手錶（?demo） =====
 const scale565 = (v, f) => (Math.round((v >> 11 & 31) * f) << 11) | (Math.round((v >> 5 & 63) * f) << 5) | Math.round((v & 31) * f);
 const DEMO_HELLO = {
-  proto: 3, fw: 'Dec  8 2026 18:02:13 (demo)', mtu: 256,
+  proto: 4, fw: 'Dec  9 2026 18:02:13 (demo)', mtu: 256,
   apps: [[2, 'TIMER'], [3, 'REMOTE'], [5, 'MEDIA'], [6, 'MUSIC'], [4, 'SETTINGS'], [7, 'THEME'], [8, 'TASKS']],
   styles: ['CYBER', 'WIZARD', 'HUD', 'MINIMAL', 'CORNER'],
   themes: [['NORMAL', 57116, 65535, 17599], ['NEON', 65377, 1951, 63821], ['OUTRUN', 64741, 63988, 35679],
            ['ARCTIC', 61375, 24159, 15199], ['RONIN', 64896, 63847, 63390], ['TOXIC', 49120, 49759, 64448],
            ['BRASS', 58697, 64581, 15860], ['ARCANE', 58826, 63256, 49543], ['PASTEL', 65233, 36509, 62808]]
     .map(t => [...t, scale565(t[2], 0.6)]),
-  lim: { h: 28, th: 44, tl: 2, note: 280, day: 170, task: 296, tasks: 30, days: 12, text: 127 }
+  ncol: [0xFFFF, 0xF986, 0xFC40, 0x370C, 0x3C7F, 0xB31F],  // common.h 的 NOTE_FIXED_COLORS
+  lim: { h: 28, nh: 44, th: 44, tl: 2, note: 360, day: 170, task: 296, tasks: 30, days: 12, text: 127 }
 };
 class DemoLink {
   constructor() {
@@ -451,9 +463,9 @@ class DemoLink {
     this.t0 = Date.now();
     this.offset = 37000;  // 手錶快 37 秒（測自動校時）
     this.timerEnd = Date.now() + 1000 * 754;
-    this.set = { bri: 40, style: 0, theme: 1, stay: 1, wifi: 1, am: 0, short: 2, top: 1, dpin: 0 };
+    this.set = { bri: 40, style: 0, theme: 1, stay: 1, wifi: 1, am: 0, short: 2, top: 1, dpin: 0, aord: DEMO_HELLO.apps.map(a => a[0]) };
     const day = k => { const d = new Date(Date.now() + k * 86400000); return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate() }; };
-    this.note = { t: '今天也要加油', c: 0 };
+    this.note = { t: '今天也要加油', c: 0, h: 28 };  // h: 28 = 字放大以前存的（連上時網頁會自動用大字重傳）
     this.days = [{ id: 4, t: '期末考', ...day(23) }, { id: 5, t: '生日', ...day(118) }, { id: 6, t: '旅行出發', ...day(-5) }, { id: 7, t: '交報告', ...day(0) }];
     // h: 28 = 字放大以前存的任務（連上時網頁會自動用大字重傳）
     this.tasks = [{ id: 1, t: '買牛奶', done: 0, h: 28 }, { id: 2, t: '繳電話費', done: 1, h: 28 }, { id: 3, t: '回覆老師的 email', done: 0, h: 28 }];
@@ -466,12 +478,12 @@ class DemoLink {
       return t.done;
     };
   }
-  // 跟手錶一樣檢查文字和點陣圖（phone_link.ino 的 phText / phBitmap）：任務高 th × 1~tl 行（舊的 28 也收），其他 28
-  checkItem(m, maxW, isTask) {
+  // 跟手錶一樣檢查文字和點陣圖（phone_link.ino 的 phText / phBitmap）：任務高 th × 1~tl 行、錶面文字 nh（舊的 28 都收），倒數日 28
+  checkItem(m, maxW, kind) {
     const L = DEMO_HELLO.lim;
     if (typeof m.t !== 'string' || !m.t) return 'no text';
     if (enc.encode(m.t).length >= 128) return 'text too long';
-    const hOk = m.h === L.h || (isTask && m.h >= L.th && m.h <= L.th * L.tl && m.h % L.th === 0);
+    const hOk = m.h === L.h || (kind === 'task' && m.h >= L.th && m.h <= L.th * L.tl && m.h % L.th === 0) || (kind === 'note' && m.h === L.nh);
     if (!(m.w >= 4) || m.w % 4 || !hOk || typeof m.b !== 'string') return 'bad bitmap';
     if (m.w > maxW) return 'too wide';
     if (atob(m.b).length !== m.w * m.h / 4) return 'bad bitmap';
@@ -479,13 +491,19 @@ class DemoLink {
   }
   itemOp(m, r) {
     const L = DEMO_HELLO.lim;
+    const nColors = 3 + DEMO_HELLO.ncol.length;
     if (m.op === 'note') {
-      if (!m.t) this.note = { t: '', c: 0 };
-      else if (!(r.err = this.checkItem(m, L.note, false))) this.note = { t: m.t, c: m.c | 0 };
+      if (!m.t) this.note = { t: '', c: 0, h: 0 };
+      else if (!(m.c >= 0 && m.c < nColors)) r.err = 'bad color';
+      else if (!(r.err = this.checkItem(m, L.note, 'note'))) this.note = { t: m.t, c: m.c | 0, h: m.h };
+    } else if (m.op === 'note.color') {
+      if (!(m.c >= 0 && m.c < nColors)) r.err = 'bad color';
+      else if (!this.note.t) r.err = 'no text';
+      else this.note.c = m.c;
     } else if (m.op === 'note.get') Object.assign(r, this.note);
     else if (m.op === 'task.put' || m.op === 'day.put') {
       const isTask = m.op === 'task.put', list = isTask ? this.tasks : this.days;
-      if ((r.err = this.checkItem(m, isTask ? L.task : L.day, isTask))) return;
+      if ((r.err = this.checkItem(m, isTask ? L.task : L.day, isTask ? 'task' : 'day'))) return;
       if (!isTask && !(m.y >= 2000 && m.y <= 2199 && m.mo >= 1 && m.mo <= 12 && m.d >= 1 && m.d <= 31)) { r.err = 'bad date'; return; }
       const it = m.id ? list.find(x => x.id === m.id) : null;
       if (m.id && !it) { r.err = isTask ? 'no such task' : 'no such day'; return; }
@@ -548,8 +566,11 @@ class DemoLink {
       else if (m.theme != null && !(m.theme >= 0 && m.theme < 9)) r.err = 'bad theme';
       else if (m.top != null && m.top > 2) r.err = 'bad top';
       else if (m.dpin > 0 && !this.days.find(x => x.id === m.dpin)) r.err = 'no such day';
+      else if (m.aord != null && !(Array.isArray(m.aord) && m.aord.length <= s.aord.length &&
+               m.aord.every(id => s.aord.includes(id)) && new Set(m.aord).size === m.aord.length)) r.err = 'bad order';
       else {
         for (const k of ['style', 'theme', 'stay', 'wifi', 'am', 'short', 'top', 'dpin']) if (m[k] != null) s[k] = +m[k];
+        if (m.aord) s.aord = [...m.aord, ...s.aord.filter(id => !m.aord.includes(id))];
         if (m.bri != null) s.bri = Math.min(100, Math.max(20, m.bri));
         r.set = { ...s };
       }
@@ -888,6 +909,7 @@ function buildSettingsUi() {
   });
   $('#short').innerHTML = '<option value="255">（沒有）</option>' +
     (h.apps || []).map(([id, name]) => `<option value="${id}">${esc(name)}${APP_ZH[name] ? ' ' + APP_ZH[name] : ''}</option>`).join('');
+  buildNoteColors();
   if (app.set) applySettings(app.set);
 }
 
@@ -905,7 +927,41 @@ function applySettings(set) {
   applyThemeColors(set.theme);
   renderFace();
   renderDays();
+  renderAppOrder();
 }
+
+// ===== App 順序（set.aord = AppId 陣列，手錶 App 選單的排列；舊韌體沒有） =====
+const appCode = id => {  // App 的英文名稱（手錶上方塊的名字）
+  const a = (app.hello && app.hello.apps || []).find(x => x[0] === id);
+  return a ? a[1] : '#' + id;
+};
+function renderAppOrder() {
+  const ul = $('#appOrder');
+  const ord = app.set && app.set.aord;
+  const ok = app.state === 'ready';
+  if (!ord) {
+    ul.innerHTML = `<li class="empty">${ok ? '手錶韌體太舊，不能排順序：請更新手錶韌體' : '連上手錶後顯示'}</li>`;
+    return;
+  }
+  ul.innerHTML = ord.map((id, k) => {
+    const name = appCode(id);
+    const page = k % TILES_PER_PAGE === 0 && ord.length > TILES_PER_PAGE ? `<li class="page">第 ${k / TILES_PER_PAGE + 1} 頁</li>` : '';
+    return page + `<li data-k="${k}"><div class="it"><span class="no">${pad2(k + 1)}</span>` +
+      `<div class="main"><div class="t">${esc(name)}${APP_ZH[name] ? ' <span class="sub">' + APP_ZH[name] + '</span>' : ''}</div></div>` +
+      `<button class="btn sm ghost" data-act="up" aria-label="上移"${!ok || k === 0 ? ' disabled' : ''}>↑</button>` +
+      `<button class="btn sm ghost" data-act="down" aria-label="下移"${!ok || k === ord.length - 1 ? ' disabled' : ''}>↓</button></div></li>`;
+  }).join('');
+}
+$('#appOrder').onclick = e => {
+  const act = e.target.closest('[data-act]');
+  const li = e.target.closest('li[data-k]');
+  if (!act || !li || !app.set || !app.set.aord) return;
+  const k = +li.dataset.k, j = k + (act.dataset.act === 'up' ? -1 : 1);
+  const ord = app.set.aord.slice();
+  if (j < 0 || j >= ord.length) return;
+  [ord[k], ord[j]] = [ord[j], ord[k]];
+  sendSet({ aord: ord });  // 先顯示新的順序，手錶回來再以手錶為準
+};
 
 // 網頁的顏色跟著手錶的配色
 function applyThemeColors(i) {
@@ -938,9 +994,10 @@ async function sendSet(obj) {
 
 // ===== 中文點陣圖：手機用自己的字型畫，手錶只負責貼圖、上色 =====
 // 格式（watch/common.h）：寬是 4 的倍數，每像素 2 bit（4 階灰階），一列一列、每個 byte 高位元在左。
-// 錶面文字、倒數日：一行、高 h（28，24px 字）。任務：字比較大（一行高 th = 44、38px 字），太寬自動換行，最多 tl 行。
-// 舊韌體沒有 th / tl → 任務也是 28 一行（跟以前一樣）
-const LIM_DEF = { h: 28, th: 28, tl: 1, note: 280, day: 170, task: 300, tasks: 30, days: 12, text: 127 };
+// 倒數日：一行、高 h（28，24px 字）。錶面文字：一行、高 nh（44、38px 字）。
+// 任務：字比較大（一行高 th = 44、38px 字），太寬自動換行，最多 tl 行。
+// 舊韌體沒有 nh / th / tl → 錶面文字、任務也是 28 一行（跟以前一樣）
+const LIM_DEF = { h: 28, nh: 28, th: 28, tl: 1, note: 280, day: 170, task: 300, tasks: 30, days: 12, text: 127 };
 const lim = () => ({ ...LIM_DEF, ...(app.hello && app.hello.lim || {}) });
 const bmFont = lineH => `${Math.round(lineH * 6 / 7)}px system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif`;  // 28 → 24px
 const bmCanvas = document.createElement('canvas');
@@ -1025,7 +1082,7 @@ function checkText(text, key) {
   const L = lim(), maxW = L[key], task = key === 'task';
   if (enc.encode(t).length > L.text) return { t, err: '文字太長' };
   const maxLines = task ? L.tl : 1;
-  const bm = textBitmap(t, task ? L.th : L.h, maxLines, maxW);
+  const bm = textBitmap(t, task ? L.th : key === 'note' ? L.nh : L.h, maxLines, maxW);
   if (!bm) return { t, err: '沒有看得到的字' };
   if (bm.n > maxLines) return { t, bm, err: `太長了：要 ${bm.n} 行，手錶上最多 ${maxLines} 行，請刪掉幾個字` };
   if (bm.w > maxW) return { t, bm, err: `太長了：寬 ${bm.w} / ${maxW}，請刪掉幾個字（手錶上放不下，不會縮小）` };
@@ -1040,7 +1097,37 @@ function cssRgb(name) {
   const m = /(\d+)\D+(\d+)\D+(\d+)/.exec(s);
   return m ? [+m[1], +m[2], +m[3]] : [255, 255, 255];
 }
-const ROLE_VAR = ['--c', '--y', '--p'];  // 錶面文字的顏色角色：0 青 1 黃 2 粉紅（跟 clockRoleColor 一樣）
+// 錶面文字的顏色（跟手錶的 noteColor565() 一樣）：0~2 = 配色的青 / 黃 / 粉紅（跟著配色變），3 起 = 固定顏色（hello.ncol，RGB565）
+const ROLE_VAR = ['--c', '--y', '--p'];
+const noteColors = () => [...ROLE_VAR.map(v => `var(${v})`), ...(app.hello && app.hello.ncol || []).map(c565)];
+function noteRgb(c) {
+  const fixed = app.hello && app.hello.ncol || [];
+  if (c >= 3 && c - 3 < fixed.length) {
+    const v = fixed[c - 3];
+    return [Math.round((v >> 11 & 31) * 255 / 31), Math.round((v >> 5 & 63) * 255 / 63), Math.round((v & 31) * 255 / 31)];
+  }
+  return cssRgb(ROLE_VAR[c] || ROLE_VAR[0]);
+}
+function buildNoteColors() {
+  const box = $('#noteColors');
+  box.innerHTML = noteColors().map((col, c) =>
+    `<button data-c="${c}" style="color:${col}" data-need aria-label="顏色 ${c + 1}"${app.state === 'ready' && hasItems() ? '' : ' disabled'}>字</button>`).join('');
+  renderFace();
+}
+// 點顏色：預覽換顏色；手錶上有文字就馬上換（舊韌體沒有 note.color：下次傳文字才換）
+async function pickNoteColor(c) {
+  noteColor = c;
+  renderFace();
+  updatePreview('note');
+  if (app.state !== 'ready' || !app.note || !app.note.t || app.note.c === c || !(app.hello && app.hello.proto >= 4)) return;
+  try {
+    await request('note.color', { c });
+    app.note.c = c;
+  } catch (e) {
+    toast('換顏色失敗：' + errText(e), true);
+  }
+  renderFace();
+}
 
 // 預覽：照手錶的像素畫，每一階 = 顏色 × level / 3（黑底）
 function drawBitmap(cv, bm, rgb) {
@@ -1061,15 +1148,15 @@ function drawBitmap(cv, bm, rgb) {
 
 let noteColor = 0;
 const PV = {   // 三個輸入框的預覽
-  note: { input: '#noteIn', canvas: '#notePv', meter: '#noteMeter', key: 'note', color: () => ROLE_VAR[noteColor] },
-  day: { input: '#dayName', canvas: '#dayPv', meter: '#dayMeter', key: 'day', color: () => '--p' },
-  task: { input: '#taskIn', canvas: '#taskPv', meter: '#taskMeter', key: 'task', color: () => '--c' }
+  note: { input: '#noteIn', canvas: '#notePv', meter: '#noteMeter', key: 'note', rgb: () => noteRgb(noteColor) },
+  day: { input: '#dayName', canvas: '#dayPv', meter: '#dayMeter', key: 'day', rgb: () => cssRgb('--p') },
+  task: { input: '#taskIn', canvas: '#taskPv', meter: '#taskMeter', key: 'task', rgb: () => cssRgb('--c') }
 };
 function updatePreview(kind) {
   const P = PV[kind], maxW = lim()[P.key];
   const r = checkText($(P.input).value, P.key);
   const cv = $(P.canvas);
-  if (r.bm) drawBitmap(cv, r.bm, cssRgb(P.color()));
+  if (r.bm) drawBitmap(cv, r.bm, P.rgb());
   cv.hidden = !r.bm;
   cv.nextElementSibling.hidden = !!r.bm;
   const lines = r.bm && r.bm.n > 1 ? `${r.bm.n} 行 · ` : '';
@@ -1101,7 +1188,7 @@ async function loadData() {
   } else {
     try {
       const n = await request('note.get');
-      app.note = { t: n.t || '', c: n.c | 0 };
+      app.note = { t: n.t || '', c: n.c | 0, h: n.h | 0 };  // 舊韌體沒有 h
       noteColor = app.note.c;
       if (!$('#noteIn').value) $('#noteIn').value = app.note.t;  // 方便改一兩個字再傳
       const d = await request('day.list');
@@ -1117,7 +1204,22 @@ async function loadData() {
   renderDays();
   renderTasks();
   updatePreviews();
+  await upgradeNote();
   await upgradeTasks();
+}
+// 字放大以前存在手錶上的錶面文字（點陣圖高 28）：用現在的大字重畫、重傳。放不下的維持原樣、提示改短
+async function upgradeNote() {
+  const L = lim(), n = app.note;
+  if (app.state !== 'ready' || !n || !n.t || !n.h || !(n.h < L.nh)) return;
+  const r = checkText(n.t, 'note');
+  if (r.err || !r.bm) { toast('錶面文字換成大字後太長，請到「錶面」分頁改短一點再傳', true); return; }
+  try {
+    await request('note', { t: r.t, c: n.c, w: r.bm.w, h: r.bm.h, b: bitmapB64(r.bm) });
+    app.note = { t: r.t, c: n.c, h: r.bm.h };
+    toast('已把錶面文字換成大字');
+  } catch (e) {
+    toast('錶面文字換成大字失敗：' + errText(e), true);
+  }
 }
 // 字放大以前存在手錶上的任務（點陣圖高 28）：用現在的大字重畫、重傳。新的字放不下的維持原樣
 async function upgradeTasks() {
@@ -1189,10 +1291,10 @@ async function sendNote() {
   $('#noteSend').disabled = true;
   try {
     await request('note', { t: r.t, c: noteColor, w: r.bm.w, h: r.bm.h, b: bitmapB64(r.bm) });
-    app.note = { t: r.t, c: noteColor };
+    app.note = { t: r.t, c: noteColor, h: r.bm.h };
     let msg = '已傳到錶面';
     if (app.set && app.set.top !== 1) {  // 傳文字就是要看：錶面那列切到文字
-      if (await sendSet({ top: 1 })) msg += '（最上面那列改成顯示文字）';
+      if (await sendSet({ top: 1 })) msg += '（日期下面那列改成顯示文字）';
     }
     toast(msg);
   } catch (e) {
@@ -1205,7 +1307,7 @@ async function sendNote() {
 async function clearNote() {
   try {
     await request('note', { t: '' });
-    app.note = { t: '', c: noteColor };
+    app.note = { t: '', c: noteColor, h: 0 };
     $('#noteIn').value = '';
     updatePreview('note');
     toast(app.set && app.set.top === 1 ? '已清除，錶面先顯示 DAY / WK' : '已清除錶面文字');
@@ -1251,7 +1353,7 @@ function renderDays() {
   const fd = set.top === 2 ? faceDay() : null;
   $('#dayFace').innerHTML = !app.days.length ? '' : set.top === 2
     ? `錶面顯示：<b class="k">${esc(fd.t)}</b>（${set.dpin > 0 ? '指定的' : '自動：最近的'}）`
-    : '錶面最上面那列現在不是倒數日。點一個倒數日 →「顯示在錶面」。';
+    : '錶面日期下面那列現在不是倒數日。點一個倒數日 →「顯示在錶面」。';
   if (!app.days.length) { ul.innerHTML = '<li class="empty">還沒有倒數日</li>'; return; }
   ul.innerHTML = sortedDays().map(({ d, n }) => {
     const pinned = fd && fd.id === d.id;
@@ -1460,9 +1562,10 @@ $('#short').onchange = () => sendSet({ short: +$('#short').value });
 const onEnter = fn => e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); fn(); } };
 $('#noteIn').oninput = () => updatePreview('note');
 $('#noteIn').onkeydown = onEnter(sendNote);
-$$('#noteColors button').forEach(b => {
-  b.onclick = () => { noteColor = +b.dataset.c; renderFace(); updatePreview('note'); };
-});
+$('#noteColors').onclick = e => {
+  const b = e.target.closest('button[data-c]');
+  if (b && !b.disabled) pickNoteColor(+b.dataset.c);
+};
 $('#noteSend').onclick = sendNote;
 $('#noteClear').onclick = clearNote;
 $('#dayName').oninput = () => updatePreview('day');
@@ -1482,6 +1585,8 @@ $('#taskClear').onclick = async () => {
 
 // ===== 開始 =====
 $('#pageVer').textContent = 'v' + PAGE_VER;
+buildNoteColors();
+renderAppOrder();
 $('#dayDate').value = todayStr();
 if (DEMO) {
   $('#demoTag').hidden = false;
