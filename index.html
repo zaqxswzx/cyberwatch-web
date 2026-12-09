@@ -351,8 +351,8 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
 const SVC = 'e2a90001-e7dd-4e57-959a-1711da31423d';
 const RX  = 'e2a90002-e7dd-4e57-959a-1711da31423d';  // 手機 → 手錶（write）
 const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（notify）
-const PROTO = 2;            // 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務
-const PAGE_VER = '2026-12-08.2';
+const PROTO = 3;            // 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務；3：任務的字變大（可以兩行）
+const PAGE_VER = '2026-12-08.3';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -436,14 +436,14 @@ class BleLink {
 // ===== 傳輸：假手錶（?demo） =====
 const scale565 = (v, f) => (Math.round((v >> 11 & 31) * f) << 11) | (Math.round((v >> 5 & 63) * f) << 5) | Math.round((v & 31) * f);
 const DEMO_HELLO = {
-  proto: 2, fw: 'Dec  8 2026 15:02:13 (demo)', mtu: 256,
+  proto: 3, fw: 'Dec  8 2026 18:02:13 (demo)', mtu: 256,
   apps: [[2, 'TIMER'], [3, 'REMOTE'], [5, 'MEDIA'], [6, 'MUSIC'], [4, 'SETTINGS'], [7, 'THEME'], [8, 'TASKS']],
   styles: ['CYBER', 'WIZARD', 'HUD', 'MINIMAL', 'CORNER'],
   themes: [['NORMAL', 57116, 65535, 17599], ['NEON', 65377, 1951, 63821], ['OUTRUN', 64741, 63988, 35679],
            ['ARCTIC', 61375, 24159, 15199], ['RONIN', 64896, 63847, 63390], ['TOXIC', 49120, 49759, 64448],
            ['BRASS', 58697, 64581, 15860], ['ARCANE', 58826, 63256, 49543], ['PASTEL', 65233, 36509, 62808]]
     .map(t => [...t, scale565(t[2], 0.6)]),
-  lim: { h: 28, note: 280, day: 170, task: 300, tasks: 30, days: 12, text: 127 }
+  lim: { h: 28, th: 44, tl: 2, note: 280, day: 170, task: 296, tasks: 30, days: 12, text: 127 }
 };
 class DemoLink {
   constructor() {
@@ -455,7 +455,8 @@ class DemoLink {
     const day = k => { const d = new Date(Date.now() + k * 86400000); return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate() }; };
     this.note = { t: '今天也要加油', c: 0 };
     this.days = [{ id: 4, t: '期末考', ...day(23) }, { id: 5, t: '生日', ...day(118) }, { id: 6, t: '旅行出發', ...day(-5) }, { id: 7, t: '交報告', ...day(0) }];
-    this.tasks = [{ id: 1, t: '買牛奶', done: 0 }, { id: 2, t: '繳電話費', done: 1 }, { id: 3, t: '回覆老師的 email', done: 0 }];
+    // h: 28 = 字放大以前存的任務（連上時網頁會自動用大字重傳）
+    this.tasks = [{ id: 1, t: '買牛奶', done: 0, h: 28 }, { id: 2, t: '繳電話費', done: 1, h: 28 }, { id: 3, t: '回覆老師的 email', done: 0, h: 28 }];
     this.nextId = 8;
     window.demoWatchTap = id => {  // 測試用：假裝在手錶上勾了任務
       const t = this.tasks.find(x => x.id === id);
@@ -465,30 +466,33 @@ class DemoLink {
       return t.done;
     };
   }
-  // 跟手錶一樣檢查文字和點陣圖（phone_link.ino 的 phText / phBitmap）
-  checkItem(m, maxW) {
+  // 跟手錶一樣檢查文字和點陣圖（phone_link.ino 的 phText / phBitmap）：任務高 th × 1~tl 行（舊的 28 也收），其他 28
+  checkItem(m, maxW, isTask) {
+    const L = DEMO_HELLO.lim;
     if (typeof m.t !== 'string' || !m.t) return 'no text';
     if (enc.encode(m.t).length >= 128) return 'text too long';
-    if (!(m.w >= 4) || m.w % 4 || m.h !== 28 || typeof m.b !== 'string') return 'bad bitmap';
+    const hOk = m.h === L.h || (isTask && m.h >= L.th && m.h <= L.th * L.tl && m.h % L.th === 0);
+    if (!(m.w >= 4) || m.w % 4 || !hOk || typeof m.b !== 'string') return 'bad bitmap';
     if (m.w > maxW) return 'too wide';
-    if (atob(m.b).length !== m.w * 28 / 4) return 'bad bitmap';
+    if (atob(m.b).length !== m.w * m.h / 4) return 'bad bitmap';
     return null;
   }
   itemOp(m, r) {
     const L = DEMO_HELLO.lim;
     if (m.op === 'note') {
       if (!m.t) this.note = { t: '', c: 0 };
-      else if (!(r.err = this.checkItem(m, L.note))) this.note = { t: m.t, c: m.c | 0 };
+      else if (!(r.err = this.checkItem(m, L.note, false))) this.note = { t: m.t, c: m.c | 0 };
     } else if (m.op === 'note.get') Object.assign(r, this.note);
     else if (m.op === 'task.put' || m.op === 'day.put') {
       const isTask = m.op === 'task.put', list = isTask ? this.tasks : this.days;
-      if ((r.err = this.checkItem(m, isTask ? L.task : L.day))) return;
+      if ((r.err = this.checkItem(m, isTask ? L.task : L.day, isTask))) return;
       if (!isTask && !(m.y >= 2000 && m.y <= 2199 && m.mo >= 1 && m.mo <= 12 && m.d >= 1 && m.d <= 31)) { r.err = 'bad date'; return; }
       const it = m.id ? list.find(x => x.id === m.id) : null;
       if (m.id && !it) { r.err = isTask ? 'no such task' : 'no such day'; return; }
       if (!it && list.length >= (isTask ? L.tasks : L.days)) { r.err = 'too many'; return; }
       const o = it || { id: this.nextId++, ...(isTask ? { done: 0 } : {}) };
       o.t = m.t;
+      if (isTask) o.h = m.h;
       if (!isTask) Object.assign(o, { y: m.y, mo: m.mo, d: m.d });
       if (!it) list.push(o);
       r.id = o.id;
@@ -577,7 +581,7 @@ function request(op, args) {
     const line = JSON.stringify({ i, op, ...a });
     log('→ ' + line);
     return new Promise((resolve, reject) => {
-      // 點陣圖那種長的（約 3KB）要分好幾次寫，手錶還要存檔：每個字多等 1ms
+      // 點陣圖那種長的（兩行的任務最多約 9KB）要分好幾次寫，手錶還要存檔：每個字多等 1ms
       const timer = setTimeout(() => { pending.delete(i); reject(new Error('timeout')); }, REQ_TIMEOUT + line.length);
       pending.set(i, { resolve, reject, timer });
       link.writeLine(line).catch(e => {
@@ -933,27 +937,58 @@ async function sendSet(obj) {
 }
 
 // ===== 中文點陣圖：手機用自己的字型畫，手錶只負責貼圖、上色 =====
-// 格式（watch/common.h）：高 28、寬是 4 的倍數，每像素 2 bit（4 階灰階），一列一列、每個 byte 高位元在左
-const LIM_DEF = { h: 28, note: 280, day: 170, task: 300, tasks: 30, days: 12, text: 127 };
+// 格式（watch/common.h）：寬是 4 的倍數，每像素 2 bit（4 階灰階），一列一列、每個 byte 高位元在左。
+// 錶面文字、倒數日：一行、高 h（28，24px 字）。任務：字比較大（一行高 th = 44、38px 字），太寬自動換行，最多 tl 行。
+// 舊韌體沒有 th / tl → 任務也是 28 一行（跟以前一樣）
+const LIM_DEF = { h: 28, th: 28, tl: 1, note: 280, day: 170, task: 300, tasks: 30, days: 12, text: 127 };
 const lim = () => ({ ...LIM_DEF, ...(app.hello && app.hello.lim || {}) });
-const BM_FONT = '24px system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+const bmFont = lineH => `${Math.round(lineH * 6 / 7)}px system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif`;  // 28 → 24px
 const bmCanvas = document.createElement('canvas');
 
-// 文字 → { w, h, px（每個像素 0~3） }；全是空白回傳 null
-function textBitmap(text) {
-  const H = lim().h;
+// 換行（跟 scripts/preview_phone.py 的 wrapLines 一樣）：中文哪裡都能斷，但標點不放行首、左括號不放行尾；
+// 英文 / 數字整個字移到下一行（一個字比一行還長才硬切）。量的寬度留 4px 餘裕（實際寬度看筆畫）
+const NO_START = '、，。．！？：；）」』】〉》…,.!?:;)]}%', NO_END = '（「『【〈《([{';
+const isWordCh = ch => /^[A-Za-z0-9]$/.test(ch);
+function wrapLines(text, ctx, maxW) {
+  const lines = [];
+  let cur = '';
+  for (const ch of text) {
+    if (!cur || ctx.measureText(cur + ch).width <= maxW - 4) { cur += ch; continue; }
+    if (ch === ' ') { lines.push(cur.trimEnd()); cur = ''; continue; }
+    const cs = [...cur];
+    let j = cs.length;
+    if (isWordCh(ch)) {
+      while (j > 0 && isWordCh(cs[j - 1])) j--;
+      if (j === 0) j = cs.length;  // 整行都是同一個字：硬切
+    }
+    let nxt = cs.splice(j).join('') + ch;
+    while (cs.length > 1 && NO_START.includes([...nxt][0])) nxt = cs.pop() + nxt;  // 標點不放行首：前一個字一起移下去
+    while (cs.length > 1 && NO_END.includes(cs[cs.length - 1])) nxt = cs.pop() + nxt;  // 左括號不放行尾
+    lines.push(cs.join('').trimEnd());
+    cur = nxt.trimStart();
+  }
+  if (cur.trim()) lines.push(cur);
+  return lines;
+}
+
+// 文字 → { w, h, px（每個像素 0~3）, n（幾行） }；全是空白回傳 null。
+// lineH = 一行高；maxLines > 1 時超過 maxW 就換行（行數可能超過 maxLines，呼叫端檢查）
+function textBitmap(text, lineH, maxLines, maxW) {
   const ctx = bmCanvas.getContext('2d', { willReadFrequently: true });
-  ctx.font = BM_FONT;
+  const font = bmFont(lineH);
+  ctx.font = font;
+  const lines = maxLines > 1 ? wrapLines(text, ctx, maxW) : [text];
+  const H = lineH * lines.length;
   const PAD = 4;  // 先往右挪一點畫（有些字的筆畫會凸出到起點左邊），之後再切掉左邊的空白
-  bmCanvas.width = Math.min(Math.ceil(ctx.measureText(text).width) + PAD * 2, 4000);
+  bmCanvas.width = Math.min(Math.ceil(Math.max(...lines.map(l => ctx.measureText(l).width))) + PAD * 2, 4000);
   bmCanvas.height = H;
-  ctx.font = BM_FONT;  // 改了 canvas 大小，狀態會重設
+  ctx.font = font;  // 改了 canvas 大小，狀態會重設
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff';
-  // 垂直置中：讓全高的中文字（「國」）筆畫的中心在第 14 行（各家字型的 middle 不太一樣）
+  // 垂直置中：讓全高的中文字（「國」）筆畫的中心在每一行的正中間（各家字型的 middle 不太一樣）
   const m = ctx.measureText('國');
-  const y = Math.round(H / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
-  ctx.fillText(text, PAD, y);
+  const dy = Math.round(lineH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+  lines.forEach((l, i) => ctx.fillText(l, PAD, i * lineH + dy));
   // 透明底畫白字，用 alpha 當灰階（不會有彩色的次像素反鋸齒），量化成 4 階
   const W = bmCanvas.width;
   const a = ctx.getImageData(0, 0, W, H).data;
@@ -972,7 +1007,7 @@ function textBitmap(text) {
   const px = new Uint8Array(w * H);
   for (let r = 0; r < H; r++)
     for (let x = 0; x < w && x0 + x < W; x++) px[r * w + x] = lv[r * W + x0 + x];
-  return { w, h: H, px };
+  return { w, h: H, px, n: lines.length };
 }
 
 function bitmapB64(bm) {
@@ -983,13 +1018,16 @@ function bitmapB64(bm) {
   return btoa(s);
 }
 
-// 檢查能不能傳：{ t（去掉前後空白）, bm, err }
-function checkText(text, maxW) {
+// 檢查能不能傳：{ t（去掉前後空白）, bm, err }。key = 'note' / 'day' / 'task'（lim 裡的最寬）
+function checkText(text, key) {
   const t = text.trim();
   if (!t) return { t, err: '' };
-  if (enc.encode(t).length > lim().text) return { t, err: '文字太長' };
-  const bm = textBitmap(t);
+  const L = lim(), maxW = L[key], task = key === 'task';
+  if (enc.encode(t).length > L.text) return { t, err: '文字太長' };
+  const maxLines = task ? L.tl : 1;
+  const bm = textBitmap(t, task ? L.th : L.h, maxLines, maxW);
   if (!bm) return { t, err: '沒有看得到的字' };
+  if (bm.n > maxLines) return { t, bm, err: `太長了：要 ${bm.n} 行，手錶上最多 ${maxLines} 行，請刪掉幾個字` };
   if (bm.w > maxW) return { t, bm, err: `太長了：寬 ${bm.w} / ${maxW}，請刪掉幾個字（手錶上放不下，不會縮小）` };
   return { t, bm, err: '' };
 }
@@ -1029,12 +1067,13 @@ const PV = {   // 三個輸入框的預覽
 };
 function updatePreview(kind) {
   const P = PV[kind], maxW = lim()[P.key];
-  const r = checkText($(P.input).value, maxW);
+  const r = checkText($(P.input).value, P.key);
   const cv = $(P.canvas);
   if (r.bm) drawBitmap(cv, r.bm, cssRgb(P.color()));
   cv.hidden = !r.bm;
   cv.nextElementSibling.hidden = !!r.bm;
-  $(P.meter).innerHTML = r.err ? `<span class="over">${esc(r.err)}</span>` : r.bm ? `<span>寬 ${r.bm.w} / ${maxW} 像素</span>` : '';
+  const lines = r.bm && r.bm.n > 1 ? `${r.bm.n} 行 · ` : '';
+  $(P.meter).innerHTML = r.err ? `<span class="over">${esc(r.err)}</span>` : r.bm ? `<span>${lines}寬 ${r.bm.w} / ${maxW} 像素</span>` : '';
   return r;
 }
 const updatePreviews = () => Object.keys(PV).forEach(updatePreview);
@@ -1078,6 +1117,27 @@ async function loadData() {
   renderDays();
   renderTasks();
   updatePreviews();
+  await upgradeTasks();
+}
+// 字放大以前存在手錶上的任務（點陣圖高 28）：用現在的大字重畫、重傳。新的字放不下的維持原樣
+async function upgradeTasks() {
+  const L = lim();
+  if (app.state !== 'ready' || !app.tasks || !(L.th > L.h)) return;
+  const old = app.tasks.filter(t => t.h && t.h < L.th);  // 沒有 h = 舊韌體
+  let n = 0;
+  for (const t of old) {
+    const r = checkText(t.t, 'task');
+    if (r.err || !r.bm) continue;
+    try {
+      const res = await request('task.put', { id: t.id, t: r.t, w: r.bm.w, h: r.bm.h, b: bitmapB64(r.bm) });
+      if (res.tasks) app.tasks = res.tasks;
+      n++;
+    } catch (e) {
+      toast('任務換成大字失敗：' + errText(e), true);
+      break;
+    }
+  }
+  if (n) { renderTasks(); toast(`已把 ${n} 個任務換成手錶上的大字`); }
 }
 async function loadTasks() {
   if (app.state !== 'ready' || !hasItems()) return;
