@@ -328,13 +328,15 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <h3>播放網址 <small>URL</small></h3>
       <input type="url" id="vidUrl" placeholder="https://youtu.be/…" enterkeyhint="go" autocomplete="off" data-need>
       <p class="note" id="vidHint" hidden></p>
+      <button class="btn" id="vidConnect" hidden style="margin-top:8px">連線並播放</button>
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
     </div>
     <div class="card">
       <h3>怎麼用 <small>HOW</small></h3>
       <ol>
         <li>手錶用 USB 插在電腦上，電腦執行 <b class="k">python scripts/video.py --listen</b>（一直開著）。</li>
-        <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。</li>
+        <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。播放清單會一部接一部播。</li>
+        <li>先從主畫面的 CyberWatch 打開、連上手錶，之後<b>不要關掉</b>（切到 YouTube 沒關係）：分享時直接用這個連線，不用再連。</li>
         <li>畫面在手錶、聲音在電腦。手錶往右滑或按「停止」結束；播放中再分享一部就換成新的。</li>
       </ol>
       <p class="note">分享選單裡沒有 CyberWatch：用 Chrome 選單的「加到主畫面」→「安裝」把這個網頁裝起來（以前裝過的話先移除再裝一次）。</p>
@@ -397,10 +399,13 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
 const PROTO = 5;
-const PAGE_VER = '2026-12-09.2';
+const PAGE_VER = '2026-12-10.1';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
+// 已安裝網頁（WebAPK）的視窗：告訴 sw.js，分享進來時它才會把分享交給這個視窗、不重新載入（示範模式加 &app 假裝是）
+const DEMO_APP = DEMO && new URLSearchParams(location.search).has('app');
+const IS_APP = DEMO_APP || ['standalone', 'minimal-ui', 'fullscreen'].some(m => matchMedia(`(display-mode: ${m})`).matches);
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -1609,8 +1614,10 @@ function renderPc() {
   $('#pcErr').hidden = !(st === 'idle' && p.err);
   $('#pcErr').textContent = st === 'idle' && p.err ? '上一部沒播成：' + p.err : '';
   const h = $('#vidHint');
+  const waiting = !!app.share && app.state !== 'ready' && app.state !== 'connecting';
   h.hidden = !app.share;
-  h.textContent = app.share ? '收到分享的網址，連上手錶後自動送出。' : '';
+  h.textContent = !app.share ? '' : waiting ? '收到分享的網址：按「連線並播放」，連上手錶就送出。' : '收到分享的網址，連上手錶就送出…';
+  $('#vidConnect').hidden = !waiting;
 }
 
 async function playUrl(url) {
@@ -1642,16 +1649,25 @@ async function stopVideo() {
   }
 }
 
-// 分享進來的（manifest 的 share_target：網址在 url、text 或 title 裡，YouTube App 放在 text）。回傳有沒有分享的參數
+// 分享進來的（manifest 的 share_target：網址在 url、text 或 title 裡，YouTube App 放在 text）。回傳有沒有分享的參數。
+// 三種來法：打開網頁時的網址列、launchQueue（launch_handler，Android 上沒有）、sw.js 轉來的（網頁已經開著時，見 sw.js）
+let lastShare = { url: '', at: 0 };
 function takeShare(sp) {
   if (!['url', 'text', 'title'].some(k => sp.has(k))) return false;
   const url = ['url', 'text', 'title'].map(k => findUrl(sp.get(k))).find(Boolean);
   showTab('video');
   if (!url) { toast('分享的內容裡沒有網址', true); return true; }
+  if (url === lastShare.url && Date.now() - lastShare.at < 5000) return true;  // 同一次分享從兩個地方來
+  lastShare = { url, at: Date.now() };
   $('#vidUrl').value = url;
   app.share = url;
   renderPc();
   if (app.state === 'ready') sendShare();  // 沒連上的話 connect() 連上後送
+  else if (app.state === 'lost' && (app.dev || DEMO)) {
+    // 開著的網頁在背景時斷線了：用原本的手錶直接重連（不用再選），連上就送
+    clearTimeout(app.retryTimer);
+    connect(app.dev, false);
+  }
   return true;
 }
 
@@ -1728,6 +1744,7 @@ const playInput = () => playUrl(findUrl($('#vidUrl').value));
 $('#vidUrl').onkeydown = onEnter(playInput);
 $('#vidPlay').onclick = playInput;
 $('#vidStop').onclick = stopVideo;
+$('#vidConnect').onclick = () => (app.state === 'lost' && app.dev) || DEMO ? connect(app.dev, false) : pickAndConnect();
 
 // ===== 開始 =====
 $('#pageVer').textContent = 'v' + PAGE_VER;
@@ -1745,7 +1762,26 @@ showTab(sessionStorage.getItem('tab') || 'status');
 setState('idle');
 // 分享進來的網址：網址列的參數拿掉（重新整理才不會再送一次）
 const startHref = location.href;
-if (takeShare(new URLSearchParams(location.search))) history.replaceState(null, '', location.pathname + (DEMO ? '?demo' : ''));
+if (takeShare(new URLSearchParams(location.search)))
+  history.replaceState(null, '', location.pathname + (DEMO ? '?demo' + (DEMO_APP ? '&app' : '') : ''));
+log(`網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${navigator.bluetooth && navigator.bluetooth.getDevices ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
+// 網頁已經開著時又分享：sw.js 把分享轉給這個視窗、不重新載入（藍牙連線留著）
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.onmessage = ev => {
+    const d = ev.data;
+    if (d && d.type === 'clients') { log('service worker 看到的視窗：' + JSON.stringify(d)); return; }
+    if (!d || d.type !== 'share' || typeof d.query !== 'string') return;
+    log('分享（網頁開著，沒有重新載入）：' + d.query);
+    takeShare(new URLSearchParams(d.query));
+  };
+  navigator.serviceWorker.register('sw.js').catch(e => log('service worker 註冊失敗：' + e));
+  // 記錄裡看得到 service worker 有沒有認得這個視窗（"app":true）
+  if (IS_APP) navigator.serviceWorker.ready.then(reg => {
+    if (!reg.active) return;
+    reg.active.postMessage({ type: 'app' });
+    reg.active.postMessage({ type: 'clients' });
+  });
+}
 // 已經開著時又分享（manifest 的 launch_handler focus-existing）：不重新載入，藍牙不用重連。第一次是打開這頁那次，上面處理過了
 if ('launchQueue' in window) {
   let first = true;
