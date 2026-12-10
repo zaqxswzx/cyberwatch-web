@@ -173,6 +173,18 @@ li.done .ck { opacity: .55; }
 .empty { text-align: center; color: var(--dim); padding: 16px 0 8px; font-size: 14px; }
 
 details.card summary { cursor: pointer; color: var(--dim); font-size: 14px; }
+/* 說明文字預設收起來，要看再點開（不然打開網頁一直在滑說明） */
+details.help { margin-top: 8px; }
+details.help summary { cursor: pointer; font-size: 13px; color: var(--dim); list-style: none; display: inline-block; padding: 4px 0; }
+details.help summary::-webkit-details-marker { display: none; }
+details.help summary::before { content: "▸ "; color: var(--c); }
+details.help[open] summary::before { content: "▾ "; }
+details.help > .note:first-of-type, details.help > ol:first-of-type { margin-top: 2px; }
+details.card.how > summary { color: var(--y); font-size: 15px; font-weight: 600; list-style: none; }
+details.card.how > summary::-webkit-details-marker { display: none; }
+details.card.how > summary::before { content: "▸ "; color: var(--c); }
+details.card.how[open] > summary { margin-bottom: 8px; }
+details.card.how[open] > summary::before { content: "▾ "; }
 #log { font: 11px/1.45 var(--mono); color: #8fb3bb; white-space: pre-wrap; word-break: break-all; max-height: 320px; overflow: auto; margin: 8px 0 0; }
 footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; }
 
@@ -208,6 +220,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
   <section id="tab-status">
     <div class="card" id="intro">
       <h3>開始使用 <small>SETUP</small></h3>
+      <details class="help"><summary>怎麼連線</summary>
       <ol>
         <li>手錶：<b class="k">SETTINGS</b> 把 <b class="k">BLUETOOTH</b> 打開。</li>
         <li>手機：藍牙設定裡配對 <b class="k">CyberWatch</b>，手錶上按 <b class="k">ALLOW</b>。</li>
@@ -215,6 +228,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       </ol>
       <p class="note" id="autoNote"></p>
       <p class="note">手錶韌體更新後連不上（找不到控制服務）：先在手機藍牙設定「忘記」CyberWatch，再重新配對。</p>
+      </details>
       <div class="warn" id="unsupported" hidden>這個瀏覽器不能用藍牙。請用 <b>Android 手機的 Chrome</b> 開這個網頁（iPhone 不支援）。
         在電腦上可以開<a href="?demo">示範模式</a>看畫面。</div>
       <div class="row" style="margin-top:12px"><button class="btn ghost" id="pickBtn">選擇手錶</button></div>
@@ -277,13 +291,15 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <h3>錶面文字 <small>TEXT</small></h3>
       <input type="text" id="noteIn" placeholder="想放在錶面上的字" enterkeyhint="send" autocomplete="off" data-need>
       <div class="colors" id="noteColors"></div>
-      <p class="note">第一排的顏色跟著手錶的配色變，下面是固定顏色。點一下手錶上的字就換顏色。</p>
       <div class="pv"><canvas id="notePv" hidden></canvas><span>手錶上的樣子</span></div>
       <div class="meter"><span id="noteMeter"></span></div>
       <div class="row" style="margin-top:8px"><button class="btn" id="noteSend" data-need>傳到錶面</button><button class="btn ghost" id="noteClear" data-need>清除</button></div>
       <p class="note" id="noteNow"></p>
+      <details class="help"><summary>說明</summary>
+        <p class="note">第一排的顏色跟著手錶的配色變，下面是固定顏色。點一下顏色，手錶上的字馬上換顏色。</p>
+        <p class="note">中文由手機畫成點陣圖再傳給手錶。字跟任務一樣大，手錶上一行最多約 9 個中文字。</p>
+      </details>
     </div>
-    <p class="note">中文由手機畫成點陣圖再傳給手錶。字跟任務一樣大，手錶上一行最多約 9 個中文字。</p>
   </section>
 
   <!-- ===================== 倒數日 ===================== -->
@@ -304,8 +320,8 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <h3>倒數日 <small id="dayCount"></small></h3>
       <p class="note" id="dayFace" style="margin:0 0 6px"></p>
       <ul class="list" id="dayList"></ul>
+      <details class="help"><summary>說明</summary><p class="note">點一下倒數日可以編輯、刪除、指定錶面顯示哪一個。手錶上 TASKS 往左滑也看得到全部倒數日。</p></details>
     </div>
-    <p class="note">點一下倒數日可以編輯、刪除、指定錶面顯示哪一個。手錶上 TASKS 往左滑也看得到全部倒數日。</p>
   </section>
 
   <!-- ===================== 任務 ===================== -->
@@ -323,8 +339,8 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <h3>任務 <small id="taskCount"></small></h3>
       <ul class="list" id="taskList"></ul>
       <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="taskClear" data-need>清除已完成</button></div>
+      <details class="help"><summary>說明</summary><p class="note">點方框 = 完成 / 取消；點文字可以上下移、編輯、刪除。手錶上 App 選單第二頁的 TASKS 點一下也能勾。</p></details>
     </div>
-    <p class="note">點方框 = 完成 / 取消；點文字可以上下移、編輯、刪除。手錶上 App 選單第二頁的 TASKS 點一下也能勾。</p>
   </section>
 
   <!-- ===================== 影片 ===================== -->
@@ -349,14 +365,14 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <div class="card">
       <h3>播放清單 <small>PLAYLIST</small></h3>
       <div class="seg" id="plOrder"><button data-v="0">照順序播</button><button data-v="1">隨機播</button></div>
-      <p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時，從清單裡點開一部再分享的話，先播那一部。</p>
+      <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時，從清單裡點開一部再分享的話，先播那一部。</p></details>
       <div class="warn" id="plOld" hidden>手錶韌體太舊：不能隨機播、看清單，請更新手錶韌體。</div>
       <div class="sub" id="plInfo" style="margin-top:12px" hidden></div>
       <div id="plBox" hidden><ul class="list" id="plList"></ul></div>
       <p class="note" id="plHint">分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。</p>
     </div>
-    <div class="card">
-      <h3>怎麼用 <small>HOW</small></h3>
+    <details class="card how">
+      <summary>怎麼用</summary>
       <ol>
         <li>手錶用 USB 插在電腦上，電腦執行 <b class="k">python scripts/video.py --listen</b>（一直開著）。</li>
         <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。播放清單會一部接一部播，清單列在「播放清單」，點一部就跳過去。</li>
@@ -364,7 +380,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
         <li>畫面在手錶、聲音在電腦。手錶往右滑或按「停止」結束；播放中再分享一部就換成新的。</li>
       </ol>
       <p class="note">分享選單裡沒有 CyberWatch：用 Chrome 選單的「加到主畫面」→「安裝」把這個網頁裝起來（以前裝過的話先移除再裝一次）。</p>
-    </div>
+    </details>
   </section>
 
   <!-- ===================== 設定 ===================== -->
@@ -389,7 +405,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <div class="card">
       <h3>Wi-Fi <small>NETWORK</small></h3>
       <div class="seg" data-key="wifi"><button data-v="0" data-need>關</button><button data-v="1" data-need>開</button></div>
-      <p class="note">要連哪個網路，在手錶 SETTINGS → WIFI 頁按 SETUP 用手機設定。</p>
+      <details class="help"><summary>說明</summary><p class="note">要連哪個網路，在手錶 SETTINGS → WIFI 頁按 SETUP 用手機設定。</p></details>
     </div>
     <div class="card">
       <h3>計時器鬧鈴 <small>ALARM</small></h3>
@@ -398,14 +414,14 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <div class="card">
       <h3>錶面捷徑 <small>SHORTCUT</small></h3>
       <select id="short" data-need><option value="255">（沒有）</option></select>
-      <p class="note">錶面下方左邊那格按鈕開哪個 App（在手錶 App 選單長按也可以設）。</p>
+      <details class="help"><summary>說明</summary><p class="note">錶面下方左邊那格按鈕開哪個 App（在手錶 App 選單長按也可以設）。</p></details>
     </div>
     <div class="card">
       <h3>App 順序 <small>APP ORDER</small></h3>
       <ul class="list" id="appOrder"></ul>
-      <p class="note">手錶 App 選單的排列，一頁 6 個。點 ↑ ↓ 手錶馬上換。</p>
+      <details class="help"><summary>說明</summary><p class="note">手錶 App 選單的排列，一頁 6 個。點 ↑ ↓ 手錶馬上換。</p></details>
     </div>
-    <p class="note">藍牙只能在手錶上關（關了網頁就斷線）。</p>
+    <details class="help"><summary>說明</summary><p class="note">藍牙只能在手錶上關（關了網頁就斷線）。</p></details>
   </section>
 </main>
 <footer>CyberWatch 網頁 <span id="pageVer"></span> · <a id="demoLink" href="?demo">示範模式</a></footer>
@@ -424,7 +440,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
 // 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
 const PROTO = 6;
-const PAGE_VER = '2026-12-10.6';
+const PAGE_VER = '2026-12-10.7';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
