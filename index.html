@@ -402,7 +402,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
 const PROTO = 5;
-const PAGE_VER = '2026-12-10.2';
+const PAGE_VER = '2026-12-10.3';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -1632,7 +1632,7 @@ const SHARE_ST = {
   browser: '分享：這是瀏覽器分頁。分享會打開主畫面的 CyberWatch（另一個視窗），要從主畫面的 CyberWatch 打開、連線。',
   pending: '分享：準備中…',
   ready: '分享：準備好了。這個視窗開著的話（切到 YouTube 沒關係），分享直接用這個連線送出，不用重連。',
-  err: '分享：service worker 沒有回應，分享後要重新連線。'
+  err: '分享：還沒收到 service worker 的確認，分享後可能要重新連線。把網頁關掉、從主畫面再打開一次試試。'
 };
 function renderShareSt() {
   const el = $('#shareSt');
@@ -1832,7 +1832,7 @@ else {
         log('service worker 認得這個視窗：分享會交給這裡');
         renderShareSt();
       }
-    } else if (d.type === 'lastShare') explainShareReload(d.info);
+    } else if (d.type === 'lastShare') { if (sharedAtStart) explainShareReload(d.info); }
     else if (d.type === 'clients') log('service worker 看到的視窗：' + JSON.stringify(d));
     else if (d.type === 'share' && typeof d.query === 'string') {
       log('分享（網頁開著，沒有重新載入）：' + d.query);
@@ -1844,6 +1844,8 @@ else {
     if (IS_APP) { app.shareMode = 'err'; renderShareSt(); }
   });
   registerAppWindow();
+  // 網頁更新後第一次打開：先登記到舊的 service worker（舊版不回 app-ok），新的接手（clients.claim）時再登記一次
+  navigator.serviceWorker.addEventListener('controllerchange', () => { log('service worker 換新了'); registerAppWindow(); });
   setTimeout(() => { if (app.shareMode === 'pending') { app.shareMode = 'err'; renderShareSt(); } }, 10000);
   if (sharedAtStart) navigator.serviceWorker.ready.then(reg => reg.active && reg.active.postMessage({ type: 'lastShare' }));
 }
