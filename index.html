@@ -135,6 +135,16 @@ input:disabled { opacity: .5; }
 #pcSt[data-st=load] { color: var(--y); }
 #pcSt[data-st=play] { color: var(--p); }
 #pcTitle { overflow-wrap: anywhere; }
+/* 影片：目前分享的播放清單（清單很長時在框裡捲） */
+#plBox { position: relative; max-height: 52vh; overflow: auto; border: 1px solid var(--line); margin-top: 8px; overscroll-behavior: contain; }
+#plList .pli { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; background: none; border: 0;
+  color: var(--text); text-align: left; padding: 8px 10px; font: inherit; font-size: 15px; cursor: pointer; }
+#plList .pli:disabled { cursor: default; opacity: .6; }
+#plList .no { flex: none; min-width: 2.2em; font: 700 13px/1 var(--mono); color: var(--dim); text-align: right; }
+#plList .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#plList li.on { box-shadow: inset 3px 0 0 var(--p); background: #14080d; }
+#plList li.on .no { color: var(--p); }
+#plList li.on .ptag { background: var(--p); flex: none; margin: 0; }
 
 /* 清單（任務、倒數日） */
 .list { list-style: none; margin: 0; padding: 0; }
@@ -337,10 +347,19 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
     </div>
     <div class="card">
+      <h3>播放清單 <small>PLAYLIST</small></h3>
+      <div class="seg" id="plOrder"><button data-v="0">照順序播</button><button data-v="1">隨機播</button></div>
+      <p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時，從清單裡點開一部再分享的話，先播那一部。</p>
+      <div class="warn" id="plOld" hidden>手錶韌體太舊：不能隨機播、看清單，請更新手錶韌體。</div>
+      <div class="sub" id="plInfo" style="margin-top:12px" hidden></div>
+      <div id="plBox" hidden><ul class="list" id="plList"></ul></div>
+      <p class="note" id="plHint">分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。</p>
+    </div>
+    <div class="card">
       <h3>怎麼用 <small>HOW</small></h3>
       <ol>
         <li>手錶用 USB 插在電腦上，電腦執行 <b class="k">python scripts/video.py --listen</b>（一直開著）。</li>
-        <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。播放清單會一部接一部播。</li>
+        <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。播放清單會一部接一部播，清單列在「播放清單」，點一部就跳過去。</li>
         <li>先從主畫面的 CyberWatch 打開、連上手錶，之後<b>不要關掉</b>（切到 YouTube 沒關係）：分享時直接用這個連線，不用再連。</li>
         <li>畫面在手錶、聲音在電腦。手錶往右滑或按「停止」結束；播放中再分享一部就換成新的。</li>
       </ol>
@@ -402,9 +421,10 @@ const RX  = 'e2a90002-e7dd-4e57-959a-1711da31423d';  // 手機 → 手錶（writ
 const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（notify）
 // 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務；3：任務的字變大（可以兩行）；
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
-// 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
-const PROTO = 5;
-const PAGE_VER = '2026-12-10.5';
+// 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
+// 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
+const PROTO = 6;
+const PAGE_VER = '2026-12-10.6';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -439,7 +459,8 @@ const ERR_ZH = {
   'no such day': '找不到這個倒數日（可能已經刪掉了）', 'no such task': '找不到這個任務（可能已經刪掉了）',
   'too many': '已經到上限了', 'bad order': '順序不對（清單可能在別的地方改過了）',
   'no pc': '電腦沒有在等：手錶用 USB 插著電腦，電腦執行 video.py --listen', 'bad url': '網址不正確（要 http:// 或 https:// 開頭）',
-  'url too long': '網址太長', 'busy': '手錶正在響鬧鈴，等一下再播'
+  'url too long': '網址太長', 'busy': '手錶正在響鬧鈴，等一下再播',
+  'no list': '播放清單已經換了（電腦重開過，或分享了別的）', 'bad index': '清單裡沒有這一部'
 };
 const TILES_PER_PAGE = 6;   // 手錶 App 選單一頁幾個（app_launcher.ino）
 function errText(e) {
@@ -524,7 +545,7 @@ async function waitAdvert(dev, ms) {
 // ===== 傳輸：假手錶（?demo） =====
 const scale565 = (v, f) => (Math.round((v >> 11 & 31) * f) << 11) | (Math.round((v >> 5 & 63) * f) << 5) | Math.round((v & 31) * f);
 const DEMO_HELLO = {
-  proto: 5, fw: 'Dec  9 2026 18:02:13 (demo)', mtu: 256,
+  proto: 6, fw: 'Dec 10 2026 18:02:13 (demo)', mtu: 256,
   apps: [[2, 'TIMER'], [3, 'REMOTE'], [5, 'MEDIA'], [6, 'MUSIC'], [4, 'SETTINGS'], [7, 'THEME'], [8, 'TASKS']],
   styles: ['CYBER', 'WIZARD', 'HUD', 'MINIMAL', 'CORNER'],
   themes: [['NORMAL', 57116, 65535, 17599], ['NEON', 65377, 1951, 63821], ['OUTRUN', 64741, 63988, 35679],
@@ -550,6 +571,8 @@ class DemoLink {
     this.nextId = 8;
     this.pc = { st: 'idle' };  // 假電腦（video.py --listen）
     this.pcTimers = [];
+    this.pl = null;            // 假電腦的播放清單 {id,name,items,sh}（網址有 list= 才有；list=big 是 530 部，測只存前 500 部）
+    this.plK = -1;
     window.demoPc = on => { this.setPc(on ? { st: 'idle' } : { st: 'off' }); return this.pc.st; };  // 測試用：電腦開 / 關
     window.demoWatchTap = id => {  // 測試用：假裝在手錶上勾了任務
       const t = this.tasks.find(x => x.id === id);
@@ -618,30 +641,73 @@ class DemoLink {
     if (m.op.startsWith('task.')) r.tasks = this.tasks.map(x => ({ ...x }));
     if (m.op.startsWith('day.')) { r.days = this.days.map(x => ({ ...x })); r.set = { ...this.set }; }
   }
-  // 假電腦：狀態變了就跟手錶一樣送事件（網址有 bad → 假裝 yt-dlp 讀不了）
+  // 假電腦：狀態變了就跟手錶一樣送事件（網址有 bad → 假裝 yt-dlp 讀不了；有 list= → 假裝是播放清單，一部播 7 秒）
   setPc(pc) {
-    this.pc = pc;
-    this.onLine && this.onLine(JSON.stringify({ ev: 'pc', pc }));
+    this.pc = { ...pc, ...(this.pl && pc.st !== 'off' ? { pl: this.pl.id, k: this.plK } : {}) };
+    this.onLine && this.onLine(JSON.stringify({ ev: 'pc', pc: this.pc }));
   }
-  pcOp(m, r) {
+  clearPcTimers() {
     this.pcTimers.forEach(clearTimeout);
     this.pcTimers = [];
+  }
+  pcOp(m, r) {
     if (m.op === 'stop') {
+      this.clearPcTimers();
       r.was = this.pc.st === 'play' ? 1 : 0;
-      if (this.pc.st !== 'off') this.setPc({ st: 'idle' });
+      if (this.pc.st !== 'off') this.setPc({ st: 'idle', ...(this.pc.t ? { t: this.pc.t } : {}) });
+      return;
+    }
+    if (m.op === 'pl.jump') {
+      if (!this.pl || m.pl !== this.pl.id) { r.err = 'no list'; return; }
+      if (!(m.k >= 0 && m.k < Math.min(this.pl.items.length, 500))) { r.err = 'bad index'; return; }
+      if (this.pc.st === 'off') { r.err = 'no pc'; return; }
+      this.playFrom(m.k);
       return;
     }
     if (typeof m.url !== 'string' || !/^https?:\/\//.test(m.url)) { r.err = 'bad url'; return; }
     if (m.url.length > 512) { r.err = 'url too long'; return; }
     if (this.pc.st === 'off') { r.err = 'no pc'; return; }
-    setTimeout(() => this.setPc({ st: 'load' }), 0);
-    const later = (ms, pc) => this.pcTimers.push(setTimeout(() => this.setPc(pc), ms));
-    if (/bad/.test(m.url)) later(1800, { st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable' });
-    else {
+    this.clearPcTimers();
+    const later = (ms, fn) => this.pcTimers.push(setTimeout(fn, ms));
+    later(0, () => this.setPc({ st: 'load' }));
+    if (/bad/.test(m.url)) later(1800, () => this.setPc({ st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable' }));
+    else if (/[?&]list=/.test(m.url)) {
+      later(1500, () => {
+        const names = ['開場：城市夜景空拍', '第一章 霓虹街道上的追逐（4K 收藏版，標題比較長的會換行）', '貓咪睡午覺 10 分鐘', '下雨聲・讀書用',
+          'Big Buck Bunny 預告', '鋼琴練習曲 No.3', '料理：三分鐘蛋炒飯', '旅行 vlog：海邊小鎮', '老歌精選 1987', '天文：木星的衛星',
+          '動畫短片：紙飛機', '結尾：工作人員名單'];
+        const items = /list=big/.test(m.url) ? Array.from({ length: 530 }, (_, i) => `示範影片 ${i + 1}`) : names;
+        if (m.sh) for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
+        this.pl = { id: 1 + Math.floor(Math.random() * 2e9), name: m.sh ? '示範播放清單（隨機）' : '示範播放清單', items, sh: m.sh ? 1 : 0 };
+        this.playFrom(0);
+      });
+    } else {
+      this.pl = null;
+      this.plK = -1;
       const t = '示範影片 ' + m.url.replace(/^https?:\/\//, '').slice(0, 24);
-      later(1800, { st: 'play', t });
-      later(16000, { st: 'idle', t });
+      later(1800, () => this.setPc({ st: 'play', t }));
+      later(16000, () => this.setPc({ st: 'idle', t }));
     }
+  }
+  // 假電腦從清單的第 k 部開始播：準備 1.2 秒、播 7 秒，接著下一部
+  playFrom(k) {
+    this.clearPcTimers();
+    const pl = this.pl, n = pl.items.length;
+    const step = k => {
+      if (k >= n) { this.setPc({ st: 'idle', t: this.pc.t }); return; }
+      this.plK = k;
+      const t = `[${k + 1}/${n}] ${pl.items[k]}`;
+      this.setPc({ st: 'load', t });
+      this.pcTimers.push(setTimeout(() => this.setPc({ st: 'play', t }), 1200));
+      this.pcTimers.push(setTimeout(() => step(k + 1), 8200));
+    };
+    this.pcTimers.push(setTimeout(() => step(k), 0));  // 回應先到、事件後到（跟手錶一樣）
+  }
+  plGet(m, r) {
+    r.pl = this.pl ? this.pl.id : 0;
+    if (!this.pl) return;
+    const n = Math.min(this.pl.items.length, 500), at = Math.max(0, m.at | 0), cnt = Math.min(Math.max(1, m.n | 0 || 20), 20);
+    Object.assign(r, { name: this.pl.name, n, total: this.pl.items.length, sh: this.pl.sh, k: this.plK, at, items: this.pl.items.slice(at, Math.min(n, at + cnt)) });
   }
   async open() {
     await sleep(500);
@@ -683,7 +749,8 @@ class DemoLink {
         if (m.bri != null) s.bri = Math.min(100, Math.max(20, m.bri));
         r.set = { ...s };
       }
-    } else if (m.op === 'play' || m.op === 'stop') this.pcOp(m, r);
+    } else if (m.op === 'play' || m.op === 'stop' || m.op === 'pl.jump') this.pcOp(m, r);
+    else if (m.op === 'pl.get') this.plGet(m, r);
     else this.itemOp(m, r);
     if (!r.err) r.ok = 1;
     this.onLine && this.onLine(JSON.stringify(r));
@@ -697,7 +764,8 @@ const app = {
   offset: null,      // 手錶時間 − 手機時間（毫秒）
   autoSynced: false, userClosed: false, retry: 0, retryTimer: 0,
   note: null, days: null, tasks: null,  // 手錶上的錶面文字、倒數日、任務（null = 還沒讀到）
-  pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err}，手錶給的
+  pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err,pl,k}，手錶給的
+  pl: null,          // 目前分享的播放清單 {id,name,n,total,sh,items,done,busy}（pl.get 讀的；id = pc.pl）
   share: null,       // 分享進來、還沒送出的網址（連上手錶就送）
   shareMode: 'pending', shareWhy: '',  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
   shareTries: 0,     // 分享的網址送不出去、重新連線再送了幾次（最多 3 次）
@@ -768,6 +836,7 @@ function onEvent(m) {
     const prev = app.pc || {};
     app.pc = m.pc;
     renderPc();
+    loadPlaylist();  // 清單換了（編號不一樣）就重新讀
     if (m.pc.st === 'play' && prev.st !== 'play') toast('手錶開始播放' + (m.pc.t ? '：' + m.pc.t : ''));
     else if (m.pc.st === 'idle' && m.pc.err && m.pc.err !== prev.err) toast('沒播成：' + m.pc.err, true);
   }
@@ -1030,7 +1099,7 @@ function renderStatus() {
   $('#wUp').textContent = fmtDur(s.up);
   $('#wHeap').textContent = s.heap ? Math.round(s.heap / 1024) + ' KB' : '—';
   $('#wFw').textContent = app.hello ? String(app.hello.fw).replace(/\s+/g, ' ') : '—';
-  if (s.pc) { app.pc = s.pc; renderPc(); }
+  if (s.pc) { app.pc = s.pc; renderPc(); loadPlaylist(); }
   tickClock();
 }
 
@@ -1099,7 +1168,7 @@ function applySettings(set) {
   $('#briVal').textContent = set.bri + '%';
   $$('#styles .cell').forEach(b => b.classList.toggle('on', +b.dataset.i === set.style));
   $$('#themes .cell').forEach(b => b.classList.toggle('on', +b.dataset.i === set.theme));
-  $$('.seg').forEach(seg => {
+  $$('.seg[data-key]').forEach(seg => {
     const v = set[seg.dataset.key];
     seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.v === v));
   });
@@ -1717,6 +1786,8 @@ function renderPc() {
     : app.dev ? '收到分享的網址：自動重新連線都沒成功，按「連線並播放」再試一次（不用選手錶）。'
     : '收到分享的網址：按「連線並播放」、選手錶，連上就送出。' + (CAN_AUTO || DEMO ? '' : '（不想每次選：看「狀態」分頁的自動連上說明）');
   $('#vidConnect').hidden = !waiting;
+  renderPlOrder();
+  renderPlaylist();
 }
 
 // 分享能不能直接用這個視窗的連線（sw.js 認得這個視窗 = ready），和上次分享為什麼重新打開了網頁
@@ -1774,7 +1845,7 @@ async function playUrl(url) {
   if (!hasVideo()) { toast('手錶韌體太舊，沒有這個功能', true); return; }
   $('#vidUrl').value = url;
   try {
-    await request('play', { url });
+    await request('play', playArgs(url));
     toast('已送到電腦，準備中…');
   } catch (e) {
     toast('沒送出：' + errText(e), true);
@@ -1789,7 +1860,7 @@ async function sendShare() {
   if (!hasVideo()) { toast('手錶韌體太舊，沒有這個功能', true); return; }
   $('#vidUrl').value = url;
   try {
-    await request('play', { url });
+    await request('play', playArgs(url));
     app.shareTries = 0;
     toast('已送到電腦，準備中…');
   } catch (e) {
@@ -1800,6 +1871,114 @@ async function sendShare() {
     dropLink();
     setState('lost');
     reconnectNow();
+  }
+}
+
+// ===== 播放清單：隨機開關（記在手機上）、目前分享的清單（電腦送給手錶存著的：pl.get 讀、點一部 pl.jump） =====
+const PL_PAGE = 20;  // pl.get 一次讀幾部（手錶最多回 PL_PAGE）
+// 有沒有播放清單的功能（協定 6）
+const hasPlaylist = () => !!(app.hello && app.hello.proto >= 6);
+function getShuffle() { try { return localStorage.getItem('cwShuffle') === '1'; } catch { return false; } }
+function setShuffle(on) {
+  try { localStorage.setItem('cwShuffle', on ? '1' : '0'); } catch {}
+  renderPlOrder();
+  toast(on ? '之後分享的播放清單會隨機播' : '之後分享的播放清單照順序播');
+}
+// op play 的參數：隨機開著就加 sh（舊韌體不送）
+const playArgs = url => ({ url, ...(getShuffle() && hasPlaylist() ? { sh: 1 } : {}) });
+
+function renderPlOrder() {
+  const on = getShuffle() ? 1 : 0;
+  $$('#plOrder button').forEach(b => b.classList.toggle('on', +b.dataset.v === on));
+  $('#plOld').hidden = !(app.state === 'ready' && !hasPlaylist());
+}
+
+// 手錶說的清單編號（pc.pl）跟手上的不一樣就重新讀，一次 PL_PAGE 部、邊讀邊顯示；斷線了下次連上從斷掉的地方接著讀
+async function loadPlaylist() {
+  if (app.state !== 'ready' || !hasPlaylist()) return;
+  const want = (app.pc && app.pc.pl) || 0;
+  if (!want) {
+    if (app.pl) { app.pl = null; renderPlaylist(); }
+    return;
+  }
+  if (!app.pl || app.pl.id !== want) app.pl = { id: want, name: '', n: 0, total: 0, sh: 0, items: [], done: false, busy: false };
+  const pl = app.pl;
+  if (pl.done || pl.busy) return;
+  pl.busy = true;
+  renderPlaylist();
+  try {
+    while (app.pl === pl && !pl.done) {
+      const r = await request('pl.get', { at: pl.items.length, n: PL_PAGE });
+      if (app.pl !== pl) break;  // 讀的時候又換了清單（新的那個自己會讀）
+      if (r.pl !== pl.id) { app.pl = null; break; }  // 手錶上的清單換了：事件馬上會到，到了再讀新的
+      Object.assign(pl, { name: r.name || '', n: r.n | 0, total: r.total | 0, sh: r.sh | 0 });
+      const items = Array.isArray(r.items) ? r.items : [];
+      pl.items.push(...items);
+      if (!items.length || pl.items.length >= pl.n) pl.done = true;
+      renderPlaylist();
+    }
+  } catch (e) {
+    log('讀播放清單失敗：' + errText(e));
+  } finally {
+    pl.busy = false;
+  }
+  renderPlaylist();
+}
+
+let plListSig = '', plShownK = null;  // 上次畫的清單（一樣就不重畫）、捲到過的那一部
+function renderPlaylist() {
+  const pl = app.pl, p = app.pc || {};
+  $('#plBox').hidden = $('#plInfo').hidden = !pl;
+  $('#plHint').textContent = pl ? '點一部就從那一部開始播，播完接著往下。'
+    : '分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。';
+  if (!pl) { plListSig = ''; plShownK = null; $('#plList').innerHTML = ''; return; }
+  const k = p.pl === pl.id && p.st !== 'off' ? p.k : -1;
+  const ready = app.state === 'ready';
+  $('#plInfo').textContent = [pl.name || '播放清單', `${pl.total || pl.n || '?'} 部`, pl.sh ? '隨機順序' : '',
+    !pl.done ? `讀取中 ${pl.items.length}/${pl.n || '?'}` : pl.total > pl.n ? `只列出前 ${pl.n} 部` : ''].filter(Boolean).join(' · ');
+  const listSig = [pl.id, pl.items.length, ready].join();
+  if (listSig !== plListSig) {
+    plListSig = listSig;
+    $('#plList').innerHTML = pl.items.map((t, i) => `<li data-k="${i}"><button class="pli"${ready ? '' : ' disabled'}>`
+      + `<span class="no">${i + 1}</span><span class="t">${esc(t || '（沒有標題）')}</span></button></li>`).join('');
+  }
+  // 正在播的那一部：只改那兩列（整個重畫的話，手指剛好按著時那一下會點不到）
+  const tag = p.st === 'play' ? '播放中' : p.st === 'load' ? '準備中' : '上次播的';
+  $$('#plList li.on').forEach(x => {
+    if (+x.dataset.k === k) return;
+    x.classList.remove('on');
+    const tg = x.querySelector('.ptag');
+    if (tg) tg.remove();
+  });
+  const li = k >= 0 ? $(`#plList li[data-k="${k}"]`) : null;
+  if (li) {
+    li.classList.add('on');
+    let tg = li.querySelector('.ptag');
+    if (!tg) {
+      tg = document.createElement('span');
+      tg.className = 'ptag';
+      li.querySelector('button').append(tg);
+    }
+    tg.textContent = tag;
+  }
+  // 正在播的那一部換了：捲到看得到（只在框裡捲，不動整頁；分頁沒顯示時量不到，切過來再捲）
+  const box = $('#plBox');
+  if (k !== plShownK && li && box.clientHeight) {
+    if (li.offsetTop < box.scrollTop || li.offsetTop + li.offsetHeight > box.scrollTop + box.clientHeight)
+      box.scrollTop = Math.max(0, li.offsetTop - box.clientHeight / 3);
+    plShownK = k;
+  }
+}
+
+async function jumpTo(k) {
+  const pl = app.pl;
+  if (!pl || app.state !== 'ready') return;
+  try {
+    await request('pl.jump', { pl: pl.id, k });
+    toast(`第 ${k + 1} 部，準備中…`);
+  } catch (e) {
+    toast('沒送出：' + errText(e), true);
+    if (e instanceof WatchError && e.message === 'no list') refreshStatus();  // 清單換了：重新問手錶
   }
 }
 
@@ -1867,6 +2046,7 @@ function showTab(t) {
   $$('main > section').forEach(s => { s.hidden = s.id !== 'tab-' + t; });
   sessionStorage.setItem('tab', t);
   if (t === 'tasks') loadTasks();  // 手錶上可能勾過（事件漏掉的話）
+  if (t === 'video') { plShownK = null; renderPlaylist(); }  // 分頁沒顯示時量不到位置：現在捲到正在播的那一部
   if (t === 'days') loadDays();
 }
 $$('#tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
@@ -1883,7 +2063,7 @@ $('#syncBtn').onclick = async () => {
 };
 $('#bri').oninput = () => { $('#briVal').textContent = $('#bri').value + '%'; };
 $('#bri').onchange = () => sendSet({ bri: +$('#bri').value });
-$$('.seg').forEach(seg => seg.querySelectorAll('button').forEach(b => {
+$$('.seg[data-key]').forEach(seg => seg.querySelectorAll('button').forEach(b => {
   b.onclick = () => sendSet({ [seg.dataset.key]: +b.dataset.v });
 }));
 $('#short').onchange = () => sendSet({ short: +$('#short').value });
@@ -1915,6 +2095,11 @@ const playInput = () => playUrl(findUrl($('#vidUrl').value));
 $('#vidUrl').onkeydown = onEnter(playInput);
 $('#vidPlay').onclick = playInput;
 $('#vidStop').onclick = stopVideo;
+$$('#plOrder button').forEach(b => { b.onclick = () => setShuffle(b.dataset.v === '1'); });
+$('#plList').onclick = e => {
+  const b = e.target.closest('li[data-k] button');
+  if (b && !b.disabled) jumpTo(+b.parentNode.dataset.k);
+};
 $('#updBtn').onclick = () => location.reload();
 $('#vidConnect').onclick = () => manualConnect();
 
@@ -1922,6 +2107,7 @@ $('#vidConnect').onclick = () => manualConnect();
 $('#pageVer').textContent = 'v' + PAGE_VER;
 buildNoteColors();
 renderAppOrder();
+renderPlOrder();
 $('#dayDate').value = todayStr();
 if (DEMO) {
   $('#demoTag').hidden = false;
