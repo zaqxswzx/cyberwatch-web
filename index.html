@@ -192,6 +192,8 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
 
 <div class="wrap">
 <main>
+  <div class="warn" id="updBar" hidden style="margin:0 0 12px">網頁有新版本 <b id="updVer"></b>。
+    <button class="btn sm" id="updBtn">重新載入</button>（之後要重新連線一次）</div>
   <!-- ===================== 狀態 ===================== -->
   <section id="tab-status">
     <div class="card" id="intro">
@@ -327,6 +329,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <div class="card">
       <h3>播放網址 <small>URL</small></h3>
       <input type="url" id="vidUrl" placeholder="https://youtu.be/…" enterkeyhint="go" autocomplete="off" data-need>
+      <p class="note" id="shareSt"></p>
       <p class="note" id="vidHint" hidden></p>
       <button class="btn" id="vidConnect" hidden style="margin-top:8px">連線並播放</button>
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
@@ -399,7 +402,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
 const PROTO = 5;
-const PAGE_VER = '2026-12-10.1';
+const PAGE_VER = '2026-12-10.2';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -659,7 +662,8 @@ const app = {
   autoSynced: false, userClosed: false, retry: 0, retryTimer: 0,
   note: null, days: null, tasks: null,  // 手錶上的錶面文字、倒數日、任務（null = 還沒讀到）
   pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err}，手錶給的
-  share: null        // 分享進來、還沒送出的網址（連上手錶就送）
+  share: null,       // 分享進來、還沒送出的網址（連上手錶就送）
+  shareMode: 'pending', shareWhy: ''  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
 };
 let nextId = 1;
 const pending = new Map();
@@ -825,6 +829,8 @@ function scheduleReconnect() {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
+  registerAppWindow();
+  checkUpdate();
   if (app.state === 'lost' && app.dev && !app.userClosed) { app.retry = 0; scheduleReconnect(); }
   if (app.state === 'ready') {
     refreshStatus();
@@ -1620,6 +1626,50 @@ function renderPc() {
   $('#vidConnect').hidden = !waiting;
 }
 
+// 分享能不能直接用這個視窗的連線（sw.js 認得這個視窗 = ready），和上次分享為什麼重新打開了網頁
+const SHARE_ST = {
+  nosw: '分享：這個瀏覽器不能把分享交給開著的網頁，分享後網頁會重新打開、要重新連線。',
+  browser: '分享：這是瀏覽器分頁。分享會打開主畫面的 CyberWatch（另一個視窗），要從主畫面的 CyberWatch 打開、連線。',
+  pending: '分享：準備中…',
+  ready: '分享：準備好了。這個視窗開著的話（切到 YouTube 沒關係），分享直接用這個連線送出，不用重連。',
+  err: '分享：service worker 沒有回應，分享後要重新連線。'
+};
+function renderShareSt() {
+  const el = $('#shareSt');
+  el.textContent = (SHARE_ST[app.shareMode] || '') + (app.shareWhy ? '\n' + app.shareWhy : '');
+  el.style.whiteSpace = 'pre-line';
+}
+
+// 這次是分享重新打開了網頁：問 sw.js 分享時看到什麼（記在 app.shareWhy、通訊紀錄）
+function explainShareReload(info) {
+  const fresh = info && Date.now() - info.at < 60000;
+  const why = !fresh ? '分享時 service worker 沒有經手（網頁剛更新、第一次打開，或 Chrome 沒經過它）'
+    : info.result === 'no-app' ? (info.windows ? `分享時開著的 ${info.windows} 個視窗都沒登記（可能是更新前打開的舊網頁：從最近使用的 App 把 CyberWatch 滑掉再打開）`
+      : '分享時沒有開著的 CyberWatch（已經被關掉了，或 Android 收掉了）')
+    : info.result === 'handed' ? '分享交給了另一個開著的視窗，可是 Android 又開了這個新視窗'
+    : '分享時 service worker 出錯：' + (info.error || '?');
+  app.shareWhy = '這次分享重新打開了網頁：' + why + '。';
+  log(app.shareWhy + ' ' + JSON.stringify(info));
+  renderShareSt();
+}
+
+// 有沒有新版網頁（已安裝的網頁從最近使用的 App 打開時不會重新載入，會一直用舊版）
+let updCheckedAt = 0;
+async function checkUpdate() {
+  if (DEMO || Date.now() - updCheckedAt < 5 * 60000) return;
+  updCheckedAt = Date.now();
+  try {
+    const t = await (await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' })).text();
+    const m = t.match(/const PAGE_VER = '([^']+)'/);
+    if (m && m[1] !== PAGE_VER) showUpdate(m[1]);
+  } catch {}
+}
+function showUpdate(ver) {
+  $('#updVer').textContent = 'v' + ver;
+  $('#updBar').hidden = false;
+  log(`網頁有新版本 v${ver}（現在 v${PAGE_VER}）`);
+}
+
 async function playUrl(url) {
   if (!url) { toast('網址要 http:// 或 https:// 開頭', true); return; }
   if (!hasVideo()) { toast('手錶韌體太舊，沒有這個功能', true); return; }
@@ -1744,6 +1794,7 @@ const playInput = () => playUrl(findUrl($('#vidUrl').value));
 $('#vidUrl').onkeydown = onEnter(playInput);
 $('#vidPlay').onclick = playInput;
 $('#vidStop').onclick = stopVideo;
+$('#updBtn').onclick = () => location.reload();
 $('#vidConnect').onclick = () => (app.state === 'lost' && app.dev) || DEMO ? connect(app.dev, false) : pickAndConnect();
 
 // ===== 開始 =====
@@ -1762,26 +1813,42 @@ showTab(sessionStorage.getItem('tab') || 'status');
 setState('idle');
 // 分享進來的網址：網址列的參數拿掉（重新整理才不會再送一次）
 const startHref = location.href;
-if (takeShare(new URLSearchParams(location.search)))
-  history.replaceState(null, '', location.pathname + (DEMO ? '?demo' + (DEMO_APP ? '&app' : '') : ''));
+const sharedAtStart = takeShare(new URLSearchParams(location.search));
+if (sharedAtStart) history.replaceState(null, '', location.pathname + (DEMO ? '?demo' + (DEMO_APP ? '&app' : '') : ''));
 log(`網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${navigator.bluetooth && navigator.bluetooth.getDevices ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
 // 網頁已經開著時又分享：sw.js 把分享轉給這個視窗、不重新載入（藍牙連線留著）
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.onmessage = ev => {
-    const d = ev.data;
-    if (d && d.type === 'clients') { log('service worker 看到的視窗：' + JSON.stringify(d)); return; }
-    if (!d || d.type !== 'share' || typeof d.query !== 'string') return;
-    log('分享（網頁開著，沒有重新載入）：' + d.query);
-    takeShare(new URLSearchParams(d.query));
-  };
-  navigator.serviceWorker.register('sw.js').catch(e => log('service worker 註冊失敗：' + e));
-  // 記錄裡看得到 service worker 有沒有認得這個視窗（"app":true）
-  if (IS_APP) navigator.serviceWorker.ready.then(reg => {
-    if (!reg.active) return;
-    reg.active.postMessage({ type: 'app' });
-    reg.active.postMessage({ type: 'clients' });
-  });
+function registerAppWindow() {
+  if (!IS_APP || !('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.ready.then(reg => { if (reg.active) reg.active.postMessage({ type: 'app' }); });
 }
+if (!('serviceWorker' in navigator)) app.shareMode = 'nosw';
+else {
+  app.shareMode = IS_APP ? 'pending' : 'browser';
+  navigator.serviceWorker.onmessage = ev => {
+    const d = ev.data || {};
+    if (d.type === 'app-ok') {
+      if (app.shareMode !== 'ready') {
+        app.shareMode = 'ready';
+        log('service worker 認得這個視窗：分享會交給這裡');
+        renderShareSt();
+      }
+    } else if (d.type === 'lastShare') explainShareReload(d.info);
+    else if (d.type === 'clients') log('service worker 看到的視窗：' + JSON.stringify(d));
+    else if (d.type === 'share' && typeof d.query === 'string') {
+      log('分享（網頁開著，沒有重新載入）：' + d.query);
+      takeShare(new URLSearchParams(d.query));
+    }
+  };
+  navigator.serviceWorker.register('sw.js').catch(e => {
+    log('service worker 註冊失敗：' + e);
+    if (IS_APP) { app.shareMode = 'err'; renderShareSt(); }
+  });
+  registerAppWindow();
+  setTimeout(() => { if (app.shareMode === 'pending') { app.shareMode = 'err'; renderShareSt(); } }, 10000);
+  if (sharedAtStart) navigator.serviceWorker.ready.then(reg => reg.active && reg.active.postMessage({ type: 'lastShare' }));
+}
+renderShareSt();
+setTimeout(checkUpdate, 3000);
 // 已經開著時又分享（manifest 的 launch_handler focus-existing）：不重新載入，藍牙不用重連。第一次是打開這頁那次，上面處理過了
 if ('launchQueue' in window) {
   let first = true;

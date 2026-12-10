@@ -19,6 +19,10 @@
 const REG = 'cw-app-windows';
 const regKey = id => new Request(self.registration.scope + '__app_window/' + encodeURIComponent(id));
 const SHARE_KEYS = ['title', 'text', 'url'];
+// 最近一次分享是怎麼處理的（給重新打開的網頁看「為什麼重新載入」）：另一個 cache，windows() 清記錄時不會清到
+const LOG = 'cw-share-log';
+const lastKey = () => new Request(self.registration.scope + '__last_share');
+const recordShare = info => caches.open(LOG).then(c => c.put(lastKey(), new Response(JSON.stringify({ at: Date.now(), ...info }))));
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
@@ -26,8 +30,12 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('message', e => {
   const d = e.data;
   if (!d || !e.source) return;
-  if (d.type === 'app') {  // 這個視窗是已安裝網頁的
-    e.waitUntil(caches.open(REG).then(c => c.put(regKey(e.source.id), new Response('1'))));
+  if (d.type === 'app') {  // 這個視窗是已安裝網頁的：記下來，回 app-ok（網頁顯示「分享準備好了」）
+    e.waitUntil(caches.open(REG).then(c => c.put(regKey(e.source.id), new Response('1')))
+      .then(() => e.source.postMessage({ type: 'app-ok' })));
+  } else if (d.type === 'lastShare') {  // 最近一次分享怎麼處理的（沒有記錄是 null）
+    e.waitUntil(caches.open(LOG).then(c => c.match(lastKey())).then(r => r ? r.json() : null)
+      .then(info => e.source.postMessage({ type: 'lastShare', info })));
   } else if (d.type === 'clients') {  // 除錯：回傳看到的視窗
     e.waitUntil(windows().then(({ all, apps }) => e.source.postMessage({
       type: 'clients',
@@ -59,14 +67,18 @@ self.addEventListener('fetch', e => {
 
 async function handOver(e, u) {
   try {
-    const apps = (await windows()).apps.filter(c => c.id !== e.resultingClientId);
-    if (apps.length) {
-      const c = apps.find(x => x.focused) || apps[0];
+    const { all, apps } = await windows();
+    const cand = apps.filter(c => c.id !== e.resultingClientId);
+    if (cand.length) {
+      const c = cand.find(x => x.focused) || cand[0];
       c.postMessage({ type: 'share', query: u.search });
+      await recordShare({ result: 'handed', windows: all.length });
       return new Response(null, { status: 204 });
     }
+    await recordShare({ result: 'no-app', windows: all.length });
   } catch (err) {
     // 出了什麼錯都照常載入（最壞就是跟以前一樣要重新連線）
+    try { await recordShare({ result: 'error', error: String(err) }); } catch {}
   }
   return fetch(e.request);
 }
