@@ -330,6 +330,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <h3>播放網址 <small>URL</small></h3>
       <input type="url" id="vidUrl" placeholder="https://youtu.be/…" enterkeyhint="go" autocomplete="off" data-need>
       <p class="note" id="shareSt"></p>
+      <p class="note" id="linkSt"></p>
       <p class="note" id="vidHint" hidden></p>
       <button class="btn" id="vidConnect" hidden style="margin-top:8px">連線並播放</button>
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
@@ -402,7 +403,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
 const PROTO = 5;
-const PAGE_VER = '2026-12-10.3';
+const PAGE_VER = '2026-12-10.4';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -502,6 +503,7 @@ const DEMO_HELLO = {
   ncol: [0xFFFF, 0xF986, 0xFC40, 0x370C, 0x3C7F, 0xB31F],  // common.h 的 NOTE_FIXED_COLORS
   lim: { h: 28, nh: 44, th: 44, tl: 2, note: 360, day: 170, task: 296, tasks: 30, days: 12, text: 127 }
 };
+let demoConnectFails = 0;  // 示範模式：接下來幾次連線要失敗（測自動重新連線）
 class DemoLink {
   constructor() {
     this.onLine = null;
@@ -610,7 +612,10 @@ class DemoLink {
       later(16000, { st: 'idle', t });
     }
   }
-  async open() { await sleep(500); }
+  async open() {
+    await sleep(500);
+    if (demoConnectFails > 0) { demoConnectFails--; throw new DOMException('Connection failed for unknown reason.（示範）', 'NetworkError'); }
+  }
   async writeLine(s) {
     const m = JSON.parse(s);
     await sleep(40);
@@ -663,7 +668,9 @@ const app = {
   note: null, days: null, tasks: null,  // 手錶上的錶面文字、倒數日、任務（null = 還沒讀到）
   pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err}，手錶給的
   share: null,       // 分享進來、還沒送出的網址（連上手錶就送）
-  shareMode: 'pending', shareWhy: ''  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
+  shareMode: 'pending', shareWhy: '',  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
+  shareTries: 0,     // 分享的網址送不出去、重新連線再送了幾次（最多 3 次）
+  connectedAt: 0, hiddenAt: 0  // 這次連上、網頁到背景的時間（斷線的記錄用）
 };
 let nextId = 1;
 const pending = new Map();
@@ -753,12 +760,16 @@ async function pickAndConnect() {
   return connect(dev, false);
 }
 
+// quiet = 自動連的（自動重新連線、getDevices）：不跳提示，記錄寫第幾次
 async function connect(dev, quiet) {
   if (app.state === 'connecting') return false;
   clearTimeout(app.retryTimer);
+  app.retryTimer = 0;
   dropLink();
   app.userClosed = false;
+  if (!quiet) app.retry = 0;  // 使用者按的：不是自動重新連線的第幾次
   setState('connecting');
+  const t0 = Date.now(), n = quiet ? app.retry : 0;
   try {
     let link;
     if (DEMO) link = new DemoLink();
@@ -779,15 +790,19 @@ async function connect(dev, quiet) {
     buildSettingsUi();
     app.retry = 0;
     app.autoSynced = false;
+    app.connectedAt = Date.now();
     setState('ready');
+    linkEvent(`連上了（花了 ${((Date.now() - t0) / 1000).toFixed(1)} 秒${n ? `，自動重新連線第 ${n} 次` : ''}）`);
     if (!quiet) toast('已連線');
     if (app.share) await sendShare();  // 分享進來的網址：先送（最急）
+    if (app.state !== 'ready') return true;  // 送不出去、又在重新連線了（見 sendShare()）
     await refreshStatus();
     await loadData();
     return true;
   } catch (e) {
     dropLink();
     setState(app.dev || DEMO ? 'lost' : 'idle');
+    linkEvent(`${n ? `自動重新連線第 ${n} 次` : '連線'}失敗：${e && e.name && e.name !== 'Error' ? e.name + ' ' : ''}${errText(e)}`);
     if (!quiet) toast('連線失敗：' + errText(e), true);
     return false;
   }
@@ -804,34 +819,54 @@ function dropLink() {
 function disconnect() {
   app.userClosed = true;
   clearTimeout(app.retryTimer);
+  app.retryTimer = 0;
   dropLink();
   setState('lost');
+  linkEvent('中斷了（按了「中斷」）');
 }
 
 function onGattDisconnected() {
-  if (!app.link) return;  // 自己關的
+  // 自己關的（app.link 已經清掉），或正在重新連線（那一次自己會成功或失敗；網頁在背景時晚到的斷線通知不能把它弄斷）
+  if (!app.link || app.state === 'connecting') return;
+  const up = app.connectedAt ? Date.now() - app.connectedAt : 0;
   dropLink();
   setState('lost');
-  toast('手錶斷線了', true);
-  if (!app.userClosed) { app.retry = 0; scheduleReconnect(); }
+  linkEvent(`斷線了（網頁${document.hidden ? '在背景' + (app.hiddenAt ? ' ' + fmtSecs(Date.now() - app.hiddenAt) : '') : '開著'}，連了 ${fmtSecs(up)}）`);
+  if (!document.hidden) toast('手錶斷線了', true);
+  if (!app.userClosed) reconnectNow();
 }
 
-// 斷線後自動重連幾次（手錶待機醒來會重開機，手機要幾秒才重新連上）
+// 自動重新連線：馬上連一次，不行的話隔 2、5、10、20、30 秒再試（手錶待機醒來會重開機，手機要幾秒才重新連上）。
+// 用原本的手錶（app.dev）連，不用使用者按、不用選。網頁在背景時只試第一次，回到前景（visibilitychange）從頭來。
 const RETRY_MS = [2000, 5000, 10000, 20000, 30000];
-function scheduleReconnect() {
+function reconnectNow() {
   clearTimeout(app.retryTimer);
-  if (app.retry >= RETRY_MS.length || document.hidden || !app.dev) return;
-  app.retryTimer = setTimeout(async () => {
-    app.retry++;
-    if (app.state === 'lost' && !(await connect(app.dev, true))) scheduleReconnect();
-  }, RETRY_MS[app.retry]);
+  app.retryTimer = 0;
+  app.retry = 0;
+  autoAttempt();
 }
+async function autoAttempt() {
+  app.retryTimer = 0;
+  if ((!app.dev && !DEMO) || app.userClosed || app.state === 'ready' || app.state === 'connecting'
+      || (document.hidden && app.retry > 0)) { renderPc(); return; }
+  app.retry++;
+  if (await connect(app.dev, true)) return;
+  if (app.retry <= RETRY_MS.length && !document.hidden && !app.userClosed)
+    app.retryTimer = setTimeout(autoAttempt, RETRY_MS[app.retry - 1]);
+  renderPc();
+}
+const fmtSecs = ms => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? s + ' 秒' : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(s / 3600)} 小時 ${Math.floor(s % 3600 / 60)} 分`;
+};
+const STATE_ZH = { idle: '沒連過', connecting: '連線中', ready: '連著', lost: '斷了' };
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  if (document.hidden) { app.hiddenAt = Date.now(); log(`網頁到背景（藍牙${STATE_ZH[app.state]}）`); return; }
+  log(`網頁回到前景（在背景 ${app.hiddenAt ? fmtSecs(Date.now() - app.hiddenAt) : '?'}，藍牙${STATE_ZH[app.state]}）`);
   registerAppWindow();
   checkUpdate();
-  if (app.state === 'lost' && app.dev && !app.userClosed) { app.retry = 0; scheduleReconnect(); }
+  if (app.state === 'lost' && (app.dev || DEMO) && !app.userClosed) reconnectNow();  // 馬上連，不等
   if (app.state === 'ready') {
     refreshStatus();
     if (sessionStorage.getItem('tab') === 'tasks') loadTasks();
@@ -1620,9 +1655,15 @@ function renderPc() {
   $('#pcErr').hidden = !(st === 'idle' && p.err);
   $('#pcErr').textContent = st === 'idle' && p.err ? '上一部沒播成：' + p.err : '';
   const h = $('#vidHint');
-  const waiting = !!app.share && app.state !== 'ready' && app.state !== 'connecting';
+  const cs = app.state;
+  const auto = cs === 'connecting' || !!app.retryTimer;  // 正在連，或等一下會自動再連
+  const waiting = !!app.share && cs !== 'ready' && !auto;  // 要按「連線並播放」
   h.hidden = !app.share;
-  h.textContent = !app.share ? '' : waiting ? '收到分享的網址：按「連線並播放」，連上手錶就送出。' : '收到分享的網址，連上手錶就送出…';
+  h.textContent = !app.share ? '' : cs === 'ready' ? '收到分享的網址，送出中…'
+    : cs === 'connecting' ? `收到分享的網址：連線中${app.retry ? `（自動重新連線第 ${app.retry} 次）` : ''}，連上就送出…`
+    : auto ? `收到分享的網址：藍牙斷了，等一下自動再連（試了 ${app.retry} 次）…`
+    : app.dev ? '收到分享的網址：自動重新連線都沒成功，按「連線並播放」再試一次（不用選手錶）。'
+    : '收到分享的網址：按「連線並播放」、選手錶，連上就送出。';
   $('#vidConnect').hidden = !waiting;
 }
 
@@ -1651,6 +1692,12 @@ function explainShareReload(info) {
   app.shareWhy = '這次分享重新打開了網頁：' + why + '。';
   log(app.shareWhy + ' ' + JSON.stringify(info));
   renderShareSt();
+}
+
+// 藍牙連上 / 斷線 / 重新連線失敗：記在通訊紀錄（留到下次打開），影片分頁顯示最後一則（分享後還要重連時，看得出什麼時候、為什麼）
+function linkEvent(s) {
+  log('藍牙：' + s);
+  $('#linkSt').textContent = `藍牙 ${new Date().toTimeString().slice(0, 5)}：${s}`;
 }
 
 // 有沒有新版網頁（已安裝的網頁從最近使用的 App 打開時不會重新載入，會一直用舊版）
@@ -1684,9 +1731,24 @@ async function playUrl(url) {
 
 async function sendShare() {
   const url = app.share;
+  if (!url) return;
   app.share = null;
   renderPc();
-  if (url) await playUrl(url);
+  if (!hasVideo()) { toast('手錶韌體太舊，沒有這個功能', true); return; }
+  $('#vidUrl').value = url;
+  try {
+    await request('play', { url });
+    app.shareTries = 0;
+    toast('已送到電腦，準備中…');
+  } catch (e) {
+    if (e instanceof WatchError || ++app.shareTries > 3) { app.shareTries = 0; toast('沒送出：' + errText(e), true); return; }
+    // 送不出去、手錶沒回應 = 連線其實斷了（網頁在背景時斷線的通知可能還沒到）：網址留著，重新連上再送
+    app.share = url;
+    linkEvent(`分享的網址送不出去（${errText(e)}），重新連線再送`);
+    dropLink();
+    setState('lost');
+    reconnectNow();
+  }
 }
 
 async function stopVideo() {
@@ -1711,12 +1773,13 @@ function takeShare(sp) {
   lastShare = { url, at: Date.now() };
   $('#vidUrl').value = url;
   app.share = url;
+  app.shareTries = 0;
   renderPc();
   if (app.state === 'ready') sendShare();  // 沒連上的話 connect() 連上後送
   else if (app.state === 'lost' && (app.dev || DEMO)) {
-    // 開著的網頁在背景時斷線了：用原本的手錶直接重連（不用再選），連上就送
-    clearTimeout(app.retryTimer);
-    connect(app.dev, false);
+    // 開著的網頁在背景時斷線了：用原本的手錶自動重連（不用按、不用選，失敗會再試），連上就送
+    app.userClosed = false;
+    reconnectNow();
   }
   return true;
 }
@@ -1731,10 +1794,17 @@ function toast(msg, err) {
   toastTimer = setTimeout(() => { t.className = err ? 'err' : ''; }, err ? 5000 : 2600);
 }
 
-const logLines = [];
+// 通訊紀錄存在手機上（localStorage）：網頁重新打開了也看得到上次的
+const logLines = (() => {
+  try {
+    const old = JSON.parse(localStorage.getItem('cwlog') || '[]');
+    return old.length ? [...old.slice(-80), '—— 以上是上次打開時的 ——'] : [];
+  } catch { return []; }
+})();
 function log(s) {
   logLines.push(`${new Date().toTimeString().slice(0, 8)} ${s.length > 400 ? s.slice(0, 400) + '…' : s}`);
-  if (logLines.length > 100) logLines.shift();
+  if (logLines.length > 150) logLines.splice(0, logLines.length - 150);
+  try { localStorage.setItem('cwlog', JSON.stringify(logLines.slice(-100))); } catch {}
   if ($('#logBox').open) $('#log').textContent = logLines.join('\n');
 }
 $('#logBox').addEventListener('toggle', () => { $('#log').textContent = logLines.join('\n'); });
@@ -1815,7 +1885,7 @@ setState('idle');
 const startHref = location.href;
 const sharedAtStart = takeShare(new URLSearchParams(location.search));
 if (sharedAtStart) history.replaceState(null, '', location.pathname + (DEMO ? '?demo' + (DEMO_APP ? '&app' : '') : ''));
-log(`網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${navigator.bluetooth && navigator.bluetooth.getDevices ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
+log(`${new Date().toLocaleDateString()} 網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${navigator.bluetooth && navigator.bluetooth.getDevices ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
 // 網頁已經開著時又分享：sw.js 把分享轉給這個視窗、不重新載入（藍牙連線留著）
 function registerAppWindow() {
   if (!IS_APP || !('serviceWorker' in navigator)) return;
@@ -1835,7 +1905,7 @@ else {
     } else if (d.type === 'lastShare') { if (sharedAtStart) explainShareReload(d.info); }
     else if (d.type === 'clients') log('service worker 看到的視窗：' + JSON.stringify(d));
     else if (d.type === 'share' && typeof d.query === 'string') {
-      log('分享（網頁開著，沒有重新載入）：' + d.query);
+      log(`分享（網頁開著，沒有重新載入，藍牙${STATE_ZH[app.state]}）：${d.query}`);
       takeShare(new URLSearchParams(d.query));
     }
   };
