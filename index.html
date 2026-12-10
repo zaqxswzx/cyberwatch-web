@@ -203,6 +203,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
         <li>手機：藍牙設定裡配對 <b class="k">CyberWatch</b>，手錶上按 <b class="k">ALLOW</b>。</li>
         <li>按右上角「連線」，在清單裡選 CyberWatch。</li>
       </ol>
+      <p class="note" id="autoNote"></p>
       <p class="note">手錶韌體更新後連不上（找不到控制服務）：先在手機藍牙設定「忘記」CyberWatch，再重新配對。</p>
       <div class="warn" id="unsupported" hidden>這個瀏覽器不能用藍牙。請用 <b>Android 手機的 Chrome</b> 開這個網頁（iPhone 不支援）。
         在電腦上可以開<a href="?demo">示範模式</a>看畫面。</div>
@@ -403,7 +404,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）
 const PROTO = 5;
-const PAGE_VER = '2026-12-10.4';
+const PAGE_VER = '2026-12-10.5';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -455,7 +456,14 @@ function errText(e) {
 class BleLink {
   constructor(dev) { this.dev = dev; this.onLine = null; }
   async open() {
-    const server = await this.dev.gatt.connect();
+    let server;
+    try {
+      server = await this.dev.gatt.connect();
+    } catch (e) {
+      log('直接連不上：' + (e && e.message || e));
+      if (!(await waitAdvert(this.dev, 8000))) throw e;
+      server = await this.dev.gatt.connect();
+    }
     let svc;
     try { svc = await server.getPrimaryService(SVC); } catch (e) { throw new Error('NO_SERVICE'); }
     this.rx = await svc.getCharacteristic(RX);
@@ -487,6 +495,29 @@ class BleLink {
   close() {
     if (this.tx && this.onNotify) this.tx.removeEventListener('characteristicvaluechanged', this.onNotify);
     if (this.dev.gatt.connected) this.dev.gatt.disconnect();
+  }
+}
+
+// Android 的 Chrome 只連得上最近收到過廣播的裝置：getDevices() 拿到的、或斷線很久的手錶，Chrome 不知道它在附近，
+// gatt.connect() 會說 no longer in range。有 watchAdvertisements()（Chrome 實驗功能，見 autoConnect()）的話
+// 等它的一個廣播再連（Chrome 的範例也這樣做）；手錶連著時也會廣播（不可連線型，韌體的 bleAdvRestart()），所以等得到。
+// 網頁不在前景時 Chrome 會停掉等廣播。
+async function waitAdvert(dev, ms) {
+  if (!dev.watchAdvertisements) return false;
+  const ac = new AbortController();
+  let onAdv = null;
+  try {
+    const got = new Promise(res => { onAdv = () => res(true); dev.addEventListener('advertisementreceived', onAdv); });
+    await dev.watchAdvertisements({ signal: ac.signal });
+    const ok = await Promise.race([got, sleep(ms).then(() => false)]);
+    log(ok ? '收到手錶的廣播，再連一次' : `等了 ${ms / 1000} 秒沒收到手錶的廣播`);
+    return ok;
+  } catch (e) {
+    log('等手錶的廣播失敗：' + (e && e.message || e));
+    return false;
+  } finally {
+    ac.abort();
+    if (onAdv) dev.removeEventListener('advertisementreceived', onAdv);
   }
 }
 
@@ -670,7 +701,8 @@ const app = {
   share: null,       // 分享進來、還沒送出的網址（連上手錶就送）
   shareMode: 'pending', shareWhy: '',  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
   shareTries: 0,     // 分享的網址送不出去、重新連線再送了幾次（最多 3 次）
-  connectedAt: 0, hiddenAt: 0  // 這次連上、網頁到背景的時間（斷線的記錄用）
+  connectedAt: 0, hiddenAt: 0,  // 這次連上、網頁到背景的時間（斷線的記錄用）
+  lastConnErr: ''    // 上次連線失敗的原因（manualConnect() 看要不要跳清單）
 };
 let nextId = 1;
 const pending = new Map();
@@ -783,13 +815,14 @@ async function connect(dev, quiet) {
     }
     link.onLine = onLine;
     app.link = link;
-    await withTimeout(link.open(), 15000, 'timeout');
+    await withTimeout(link.open(), 25000, 'timeout');
     const h = await request('hello');
     if (h.proto !== PROTO) toast(h.proto > PROTO ? '手錶韌體比網頁新：請重新整理網頁' : '手錶韌體比網頁舊：有些功能不能用', true);
     app.hello = h;
     buildSettingsUi();
     app.retry = 0;
     app.autoSynced = false;
+    app.lastConnErr = '';
     app.connectedAt = Date.now();
     setState('ready');
     linkEvent(`連上了（花了 ${((Date.now() - t0) / 1000).toFixed(1)} 秒${n ? `，自動重新連線第 ${n} 次` : ''}）`);
@@ -801,11 +834,21 @@ async function connect(dev, quiet) {
     return true;
   } catch (e) {
     dropLink();
+    app.lastConnErr = String(e && e.message || e);
     setState(app.dev || DEMO ? 'lost' : 'idle');
     linkEvent(`${n ? `自動重新連線第 ${n} 次` : '連線'}失敗：${e && e.name && e.name !== 'Error' ? e.name + ' ' : ''}${errText(e)}`);
     if (!quiet) toast('連線失敗：' + errText(e), true);
     return false;
   }
+}
+
+// 按「重新連線」「連線並播放」：先用原本的手錶直接連（不用選）。Chrome 說手錶不在附近（Android 上斷線久了、
+// Chrome 重開過，又沒有 watchAdvertisements 可以等廣播）就只能在清單裡再選一次：Chrome 選清單時會掃描，
+// 之後就連得上。跳清單要在按下去的 5 秒內（使用者手勢），「不在附近」是馬上失敗的，來得及。
+async function manualConnect() {
+  if (DEMO || app.state !== 'lost' || !app.dev) return pickAndConnect();
+  if (await connect(app.dev, false)) return;
+  if (/no longer in range|out of range/i.test(app.lastConnErr)) pickAndConnect();
 }
 
 // 丟掉目前的連線（沒送完的請求都算失敗）
@@ -873,19 +916,28 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// 之前允許過的手錶：打開網頁就自動連（Chrome 有 getDevices 才行）
+// 之前選過的手錶：打開網頁（含分享重新打開的）就自動連。要 Chrome 的兩個實驗功能（2026-12-10 Android 還沒正式開放）：
+// Experimental Web Platform features（有 getDevices()、watchAdvertisements()）、
+// Use the new permissions backend for Web Bluetooth（選過的手錶重新打開、Chrome 重開都記得）。剛開的時候要再選一次。
 async function autoConnect() {
   if (DEMO || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
   try {
     const devs = await navigator.bluetooth.getDevices();
     const d = devs.find(x => (x.name || '').startsWith('CyberWatch'));
+    log(`自動連上：Chrome 記得 ${devs.length} 個裝置${d ? '，有 CyberWatch' : '，沒有 CyberWatch（按「連線」選一次，之後就會自己連）'}`);
     if (!d) return;
     app.dev = d;
     d.addEventListener('gattserverdisconnected', onGattDisconnected);
     setState('lost');
-    if (!(await connect(d, true))) toast('自動連線失敗，按「重新連線」或「選擇手錶」', true);
-  } catch {}
+    if (await connect(d, true)) return;
+    app.retry = 1;  // 失敗的話照自動重新連線的時間再試
+    app.retryTimer = setTimeout(autoAttempt, RETRY_MS[0]);
+    renderPc();
+  } catch (e) {
+    log('自動連上出錯：' + (e && e.message || e));
+  }
 }
+const CAN_AUTO = !!(navigator.bluetooth && navigator.bluetooth.getDevices);
 
 function setState(s) {
   app.state = s;
@@ -1663,7 +1715,7 @@ function renderPc() {
     : cs === 'connecting' ? `收到分享的網址：連線中${app.retry ? `（自動重新連線第 ${app.retry} 次）` : ''}，連上就送出…`
     : auto ? `收到分享的網址：藍牙斷了，等一下自動再連（試了 ${app.retry} 次）…`
     : app.dev ? '收到分享的網址：自動重新連線都沒成功，按「連線並播放」再試一次（不用選手錶）。'
-    : '收到分享的網址：按「連線並播放」、選手錶，連上就送出。';
+    : '收到分享的網址：按「連線並播放」、選手錶，連上就送出。' + (CAN_AUTO || DEMO ? '' : '（不想每次選：看「狀態」分頁的自動連上說明）');
   $('#vidConnect').hidden = !waiting;
 }
 
@@ -1821,8 +1873,7 @@ $$('#tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
 
 $('#connBtn').onclick = () => {
   if (app.state === 'ready') disconnect();
-  else if (app.state === 'lost' && (app.dev || DEMO)) connect(app.dev, false);  // 不用再選一次
-  else pickAndConnect();
+  else manualConnect();  // 斷線了就用原本的手錶連，不用再選
 };
 $('#pickBtn').onclick = () => pickAndConnect();
 $('#syncBtn').onclick = async () => {
@@ -1865,7 +1916,7 @@ $('#vidUrl').onkeydown = onEnter(playInput);
 $('#vidPlay').onclick = playInput;
 $('#vidStop').onclick = stopVideo;
 $('#updBtn').onclick = () => location.reload();
-$('#vidConnect').onclick = () => (app.state === 'lost' && app.dev) || DEMO ? connect(app.dev, false) : pickAndConnect();
+$('#vidConnect').onclick = () => manualConnect();
 
 // ===== 開始 =====
 $('#pageVer').textContent = 'v' + PAGE_VER;
@@ -1879,13 +1930,18 @@ if (DEMO) {
 } else if (!navigator.bluetooth) {
   $('#unsupported').hidden = false;
 }
+$('#autoNote').hidden = !navigator.bluetooth || DEMO;
+$('#autoNote').innerHTML = CAN_AUTO ? '打開網頁會<b>自動連上</b>以前選過的手錶（剛開 Chrome 實驗功能時要再選一次）。'
+  : '想要<b>打開網頁就自動連上</b>、不用每次選手錶：在 Chrome 網址列輸入 <b class="k">chrome://flags</b>，'
+  + '搜尋下面兩個、都改成 <b>Enabled</b>，按 <b>Relaunch</b> 重開 Chrome，再回來按「連線」選手錶一次，之後就會自己連。'
+  + '<br>・Experimental Web Platform features<br>・Use the new permissions backend for Web Bluetooth';
 showTab(sessionStorage.getItem('tab') || 'status');
 setState('idle');
 // 分享進來的網址：網址列的參數拿掉（重新整理才不會再送一次）
 const startHref = location.href;
 const sharedAtStart = takeShare(new URLSearchParams(location.search));
 if (sharedAtStart) history.replaceState(null, '', location.pathname + (DEMO ? '?demo' + (DEMO_APP ? '&app' : '') : ''));
-log(`${new Date().toLocaleDateString()} 網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${navigator.bluetooth && navigator.bluetooth.getDevices ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
+log(`${new Date().toLocaleDateString()} 網頁 v${PAGE_VER}：${IS_APP ? '已安裝的網頁' : '瀏覽器分頁'}，getDevices ${CAN_AUTO ? '有' : '沒有'}，watchAdvertisements ${typeof BluetoothDevice !== 'undefined' && 'watchAdvertisements' in BluetoothDevice.prototype ? '有' : '沒有'}，launchQueue ${'launchQueue' in window ? '有' : '沒有'}`);
 // 網頁已經開著時又分享：sw.js 把分享轉給這個視窗、不重新載入（藍牙連線留著）
 function registerAppWindow() {
   if (!IS_APP || !('serviceWorker' in navigator)) return;
