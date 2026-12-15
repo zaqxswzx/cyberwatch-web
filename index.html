@@ -7,10 +7,18 @@
 <title>CyberWatch 遙控</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
+<script>
+// 電腦版（video.py 送的網頁有 <meta name="cw-pc">，?demo 除外）用桌面版面（CSS 的 html.pc）：在畫出 body 之前加，才不會先閃一下手機版面
+if (document.querySelector('meta[name="cw-pc"]') && !new URLSearchParams(location.search).has('demo'))
+  document.documentElement.classList.add('pc');
+</script>
 <!--
   手機（Android Chrome）用藍牙（Web Bluetooth）操作手錶。原始檔在 watch repo 的 web/，
   scripts/publish_web.ps1 發布到公開 repo（GitHub Pages）。網址加 ?demo 是假手錶模式（沒有手錶也能測畫面）。
   協定：一行一則 JSON，見 watch/phone_link.ino 開頭。
+  電腦版：scripts/video.py --listen 在本機（http://127.0.0.1:8770）送同一個網頁，加 <meta name="cw-pc">：
+  不用藍牙，請求 POST 到 /api、事件從 /events 收（video.py 的 WebUI：影片的 op 它自己處理，其他的從 USB 轉給手錶）。
+  桌面的 CyberWatch（scripts/pc_app.pyw）在背景開 video.py --app，再用 Chrome / Edge 的 App 視窗開這個網頁（網址加 ?pcapp）。
 -->
 <style>
 :root {
@@ -38,6 +46,7 @@ header { position: sticky; top: 0; z-index: 5; background: #000; border-bottom: 
 [data-conn=ready] #dot { background: var(--c); box-shadow: 0 0 8px var(--c); }
 [data-conn=connecting] #dot { background: var(--y); }
 [data-conn=lost] #dot { background: var(--p); }
+[data-conn=partial] #dot { background: var(--y); box-shadow: 0 0 6px var(--y); }  /* 電腦版：連上了，手錶沒插著 / 在播影片 */
 nav { max-width: 560px; margin: 0 auto; display: flex; padding: 0 6px; }
 nav button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim);
   padding: 8px 0 7px; font-size: 15px; }
@@ -65,6 +74,11 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .mono { font-family: var(--mono); }
 .note { font-size: 13px; color: var(--dim); margin: 8px 0 0; }
 .warn { border: 1px solid var(--p); color: #ffd3de; padding: 10px 12px; font-size: 14px; margin-top: 10px; }
+/* 上一部怎麼結束的（電腦的 end）：播完 = 青、出錯 = 粉紅、按了停止 = 灰 */
+.endbox { border: 1px solid var(--line); color: var(--text); padding: 10px 12px; font-size: 14px; margin-top: 10px; overflow-wrap: anywhere; }
+.endbox[data-k=ok] { border-color: var(--c); color: var(--c); }
+.endbox[data-k=err] { border-color: var(--p); color: #ffd3de; }
+.endbox small { display: block; color: var(--dim); font-size: 12px; margin-top: 4px; }
 ol { margin: 0; padding-left: 22px; }
 ol li { margin: 4px 0; }
 b.k { color: var(--c); font-weight: 600; }
@@ -103,8 +117,11 @@ a { color: var(--c); }
 select { width: 100%; background: #081114; color: var(--text); border: 1px solid var(--line); padding: 10px; font-size: 15px; border-radius: 0; }
 input[type=range] { flex: 1; accent-color: var(--y); height: 28px; }
 .val { font: 700 20px var(--mono); color: var(--y); min-width: 3.4em; text-align: right; }
-input[type=text], input[type=date], input[type=url] { width: 100%; min-width: 0; background: #081114; color: var(--text); border: 1px solid var(--line);
+input[type=text], input[type=date], input[type=url], input[type=number] { width: 100%; min-width: 0; background: #081114; color: var(--text); border: 1px solid var(--line);
   padding: 10px; font-size: 16px; border-radius: 0; color-scheme: dark; }
+.opt-lbl { margin: 12px 0 6px; }  /* 電腦版「播放設定」每一項的小標 */
+#optCard h3 + .opt-lbl { margin-top: 0; }
+#optCard .row > .btn { flex: none; }
 input:focus, select:focus { outline: 1px solid var(--c); border-color: var(--c); }
 input:disabled { opacity: .5; }
 .field { margin: 0 0 10px; }
@@ -135,6 +152,7 @@ input:disabled { opacity: .5; }
 #pcSt[data-st=load] { color: var(--y); }
 #pcSt[data-st=play] { color: var(--p); }
 #pcTitle { overflow-wrap: anywhere; }
+#pcPos { font: 700 20px/1.3 var(--mono); color: var(--text); margin-top: 4px; }  /* 電腦版：播到第幾秒 */
 /* 影片：目前分享的播放清單（清單很長時在框裡捲） */
 #plBox { position: relative; max-height: 52vh; overflow: auto; border: 1px solid var(--line); margin-top: 8px; overscroll-behavior: contain; }
 #plList .pli { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; background: none; border: 0;
@@ -193,33 +211,176 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
   padding: 10px 14px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9; }
 #toast.show { opacity: 1; }
 #toast.err { border-color: var(--p); color: #ffd3de; }
+
+/* ========== 電腦版（html.pc：桌面的 CyberWatch、video.py 送的網頁）：桌面版面，手機版不受影響 ==========
+   左邊側欄（分頁、連線狀態、結束電腦程式、版本），右邊的內容照視窗寬度排成幾欄。
+   要換位置的東西由 pcLayout() 搬（連線狀態、版本、校時按鈕、影片分頁右下那疊） */
+html.pc { --side: 212px; color-scheme: dark; scrollbar-color: #26393e transparent; }
+html.pc header { position: fixed; inset: 0 auto 0 0; width: var(--side); display: flex; flex-direction: column;
+  background: #020607; border-bottom: 0; border-right: 1px solid var(--line); overflow-y: auto; scrollbar-width: thin; }
+html.pc .top { max-width: none; margin: 0; padding: 24px 18px 14px 20px; flex-wrap: wrap; gap: 8px; }
+html.pc .logo { font-size: 20px; }
+html.pc nav { flex-direction: column; max-width: none; margin: 0; padding: 0 0 14px; }
+html.pc .nav-sec { order: 0; font: 10px/1 var(--mono); letter-spacing: 2px; color: #3f565c; padding: 16px 20px 7px; }
+html.pc .nav-sec.watch { order: 2; }
+html.pc nav button { order: 3; flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 10px 18px 10px 17px; border: 0; border-left: 3px solid transparent; font-size: 16px; text-align: left; cursor: pointer; }
+html.pc nav button[data-tab=video] { order: 1; }  /* 影片放最上面（PLAYER），其他是手錶的（WATCH） */
+html.pc nav button::after { content: attr(data-en); font: 10px/1 var(--mono); letter-spacing: 1.5px; color: #34494e; }
+html.pc nav button:hover { color: var(--text); background: #081114; }
+html.pc nav button.on { color: var(--y); border-left-color: var(--y);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--y) 13%, transparent), transparent 90%); }
+html.pc nav button.on::after { color: var(--y); }
+html.pc .side-foot { margin-top: auto; padding: 14px 18px 16px 20px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 12px; }
+html.pc .conn { margin: 0; flex-wrap: wrap; gap: 8px 10px; font-size: 14px; }
+html.pc #connBtn { flex: 1 0 100%; }
+html.pc body[data-conn=ready] #connBtn, html.pc body[data-conn=partial] #connBtn { display: none; }  /* 連著電腦程式時不用「中斷」 */
+html.pc #pcQuit { width: 100%; }
+html.pc footer { margin: 0; text-align: left; font-size: 11px; }
+html.pc .demo-sep { display: none; }
+
+html.pc .wrap { max-width: none; margin: 0 0 0 var(--side); padding: 24px 32px 24px; }
+html.pc main { max-width: 1240px; margin: 0 auto; }
+html.pc .pc-head { position: relative; display: flex; align-items: baseline; gap: 14px; margin: 0 0 20px; padding: 0 0 12px;
+  border-bottom: 1px solid var(--line); }
+html.pc .pc-head::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 64px; height: 2px; background: var(--c); }
+html.pc .pc-head h2 { margin: 0; font-size: 26px; line-height: 1.2; color: var(--y); text-shadow: -1px 0 var(--p), 1px 0 var(--c); }
+html.pc .pc-head small { font: 12px/1 var(--mono); letter-spacing: 3px; color: var(--dim); }
+html.pc main > section { display: grid; gap: 18px; align-items: start; }
+html.pc main > section > * { margin: 0; }
+html.pc main > section > :is(.note, .warn, details.help) { grid-column: 1 / -1; }
+html.pc .card { padding: 16px 18px; }
+html.pc .card h3 { margin-bottom: 10px; }
+
+/* 狀態：兩欄（很寬時四欄） */
+html.pc #tab-status { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+html.pc #tab-status .grid2 { display: contents; }
+html.pc #tab-status > #intro, html.pc #tab-status > #logBox { grid-column: 1 / -1; }
+html.pc #syncBtn { margin-top: 14px; }
+/* 錶面、倒數、任務：左邊表單、右邊清單 */
+html.pc #tab-face { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+html.pc #tab-days, html.pc #tab-tasks { grid-template-columns: minmax(300px, 1fr) minmax(0, 1.5fr); }
+/* 設定：卡片高低不一，分欄排（像瀑布流） */
+html.pc #tab-settings { display: block; columns: 3 300px; column-gap: 18px; }
+html.pc #tab-settings > * { break-inside: avoid; margin: 0 0 18px; }
+html.pc #tab-settings > .need-hint { column-span: all; }
+
+/* 影片：左上現在播放、右上播放網址；左下播放清單、右下播放設定 + 怎麼用 */
+html.pc #tab-video { grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr);
+  grid-template-areas: "hint hint" "old old" "now url" "list side"; gap: 0 18px; }
+html.pc #tab-video > * { margin-bottom: 18px; }  /* 用 margin 不用 row-gap：沒顯示的提示那幾列才不會多出空隙 */
+html.pc #tab-video > .need-hint { grid-area: hint; }
+html.pc #tab-video > .old-vid { grid-area: old; }
+html.pc #pcCard { grid-area: now; align-self: stretch; }
+html.pc #urlCard { grid-area: url; align-self: stretch; }
+html.pc #plCard { grid-area: list; }
+html.pc .pc-stack { grid-area: side; display: flex; flex-direction: column; gap: 18px; }
+html.pc .pc-stack > * { margin: 0; }
+/* 現在播放：狀態、標題（大）、進度條 + 時間、USB */
+html.pc #pcCard { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-content: start;
+  background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--c) 5%, transparent) 0 1px, transparent 1px 4px), var(--panel); }
+html.pc #pcCard > :not(#pcBar, #pcPos) { grid-column: 1 / -1; }
+html.pc #pcSt { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; letter-spacing: 1px; }
+html.pc #pcSt::before { content: ""; flex: none; width: 10px; height: 10px; background: currentColor; }
+html.pc #pcSt[data-st=""]::before { display: none; }  /* 沒連上：只有「—」 */
+html.pc #pcTitle { margin-top: 8px; font-size: 21px; font-weight: 700; line-height: 1.35; color: var(--text);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+html.pc #pcTitle.hint { font-size: 15px; font-weight: 400; color: var(--dim); }
+html.pc #pcBar { align-self: center; margin: 16px 0 0; }
+html.pc #pcBar i { box-shadow: 0 0 8px var(--c); }
+html.pc #pcPos { grid-column: 2; margin: 16px 0 0; font-size: 17px; color: var(--c); }
+html.pc #pcBar[hidden] + #pcPos { grid-column: 1 / -1; }  /* 直播：只有時間 */
+html.pc #pcUsb, html.pc #pcEnd { margin-top: 12px; }
+html.pc #pcSt[data-st=pause] { color: var(--y); }
+/* 進度條：點、拖就跳過去（上下多 10px 好按），滑鼠上面顯示那裡是第幾秒 */
+html.pc #pcBar { position: relative; cursor: pointer; touch-action: none; }
+html.pc #pcBar::before { content: ""; position: absolute; inset: -10px 0; }
+html.pc #pcBar.off { cursor: default; }
+html.pc #pcBar i { position: relative; }
+html.pc #pcBar i::after { content: ""; position: absolute; top: -3px; right: -6px; width: 12px; height: 12px;
+  background: var(--c); box-shadow: 0 0 8px var(--c); }
+html.pc #pcBar.off i::after { display: none; }
+html.pc #pcTip { position: absolute; bottom: 16px; transform: translateX(-50%); padding: 4px 7px; background: #000;
+  border: 1px solid var(--c); color: var(--c); font: 700 13px/1 var(--mono); white-space: nowrap; pointer-events: none; z-index: 2; }
+/* 播放控制：上一部、-10 秒、暫停 / 繼續、+10 秒、下一部、停止（右邊） */
+.pc-ctl { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.pc-ctl .btn { flex: none; min-width: 48px; padding: 10px 14px; }
+.pc-ctl #ctlPause { min-width: 112px; }
+.pc-ctl #ctlStop { margin-left: auto; }
+.pc-ctl svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
+html.pc #vidStop { display: none; }  /* 電腦版的停止在現在播放那格 */
+html.pc #plBox { max-height: max(220px, calc(100vh - 530px)); }  /* 一般大小的視窗整頁不用捲 */
+html.pc #plList .pli { min-height: 42px; padding: 7px 12px; }
+html.pc #plList .t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }  /* 很長的標題最多兩行（完整的在滑鼠提示） */
+html.pc #plList .pli:not(:disabled):hover { background: #0a1619; }
+/* 播放設定：左邊項目、右邊選項 */
+html.pc #optCard { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 16px; align-items: center; }
+html.pc #optCard > :is(h3, details) { grid-column: 1 / -1; margin: 0; }
+html.pc #optCard .opt-lbl { margin: 0; font-size: 14px; }
+html.pc #optCard .seg button { padding: 8px 2px; }
+html.pc #optCard .val { font-size: 17px; min-width: 2.3em; }
+html.pc #optCard .row > .sub { flex: none; }
+html.pc #optRotNow { grid-column: 2; margin: -6px 0 0; }  /* 方向「自動」：手錶現在怎麼拿著（方向那一列下面） */
+html.pc input[type=range] { min-width: 0; }  /* 欄窄的時候拉桿要能縮 */
+
+/* 滑鼠 */
+html.pc .btn:not(:disabled):hover { filter: brightness(1.15); }
+html.pc :is(.seg button, .cell, .colors button):not(:disabled):not(.on):hover { border-color: var(--c); }
+html.pc #toast { left: calc(var(--side) + (100% - var(--side)) / 2); }
+html.pc #log { max-height: 50vh; }
+
+/* 視窗寬窄 */
+@media (min-width: 1440px) { html.pc #tab-status { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 940px) {
+  html.pc #tab-video { grid-template-columns: minmax(0, 1fr); grid-template-areas: "hint" "old" "now" "url" "list" "side"; }
+  html.pc :is(#tab-face, #tab-days, #tab-tasks) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  html.pc { --side: 168px; }
+  html.pc .wrap { padding: 18px 16px 40px; }
+  html.pc #tab-status { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
 </head>
 <body data-conn="idle">
 <header>
   <div class="top">
-    <span class="logo">CYBERWATCH</span><span class="tag" id="demoTag" hidden>DEMO</span>
+    <span class="logo">CYBERWATCH</span><span class="tag" id="demoTag" hidden>DEMO</span><span class="tag" id="pcTag" hidden>PC</span>
     <div class="conn"><i id="dot"></i><span id="connText">未連線</span>
       <button class="btn sm" id="connBtn">連線</button></div>
   </div>
   <nav id="tabs">
-    <button data-tab="status" class="on">狀態</button>
-    <button data-tab="face">錶面</button>
-    <button data-tab="days">倒數</button>
-    <button data-tab="tasks">任務</button>
-    <button data-tab="video">影片</button>
-    <button data-tab="settings">設定</button>
+    <span class="nav-sec pc-only" hidden>PLAYER</span><span class="nav-sec watch pc-only" hidden>WATCH</span>
+    <button data-tab="status" data-en="STATUS" class="on">狀態</button>
+    <button data-tab="face" data-en="FACE">錶面</button>
+    <button data-tab="days" data-en="DAYS">倒數</button>
+    <button data-tab="tasks" data-en="TASKS">任務</button>
+    <button data-tab="video" data-en="VIDEO">影片</button>
+    <button data-tab="settings" data-en="SETTINGS">設定</button>
   </nav>
+  <!-- 電腦版的側欄下面：連線狀態（.conn，pcLayout() 搬過來）、結束電腦程式、版本（footer） -->
+  <div class="side-foot pc-only" id="sideFoot" hidden>
+    <button class="btn ghost sm" id="pcQuit" data-need title="關掉視窗的話，電腦程式還在背景（手機分享的照樣播）。要燒錄手錶韌體、或改用指令開之前先結束">結束電腦程式</button>
+  </div>
 </header>
 
 <div class="wrap">
 <main>
+  <div class="pc-head pc-only" hidden><h2 id="pcHead"></h2><small id="pcHeadEn"></small></div>
   <div class="warn" id="updBar" hidden style="margin:0 0 12px">網頁有新版本 <b id="updVer"></b>。
     <button class="btn sm" id="updBtn">重新載入</button>（之後要重新連線一次）</div>
   <!-- ===================== 狀態 ===================== -->
   <section id="tab-status">
     <div class="card" id="intro">
       <h3>開始使用 <small>SETUP</small></h3>
+      <div id="pcIntro" hidden>
+        <div class="warn" id="pcDown" style="margin-top:0"></div>
+        <details class="help"><summary>說明</summary>
+          <p class="note">這是電腦版（桌面的 CyberWatch 打開的）：經過電腦程式（video.py）用 USB 操作手錶，不用藍牙，看得到正在播什麼。</p>
+        </details>
+      </div>
+      <div id="bleIntro">
       <details class="help"><summary>怎麼連線</summary>
       <ol>
         <li>手錶：<b class="k">SETTINGS</b> 把 <b class="k">BLUETOOTH</b> 打開。</li>
@@ -232,6 +393,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <div class="warn" id="unsupported" hidden>這個瀏覽器不能用藍牙。請用 <b>Android 手機的 Chrome</b> 開這個網頁（iPhone 不支援）。
         在電腦上可以開<a href="?demo">示範模式</a>看畫面。</div>
       <div class="row" style="margin-top:12px"><button class="btn ghost" id="pickBtn">選擇手錶</button></div>
+      </div>
     </div>
 
     <div class="grid2">
@@ -248,6 +410,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
         <div class="sub" id="wDrift">&nbsp;</div>
       </div>
     </div>
+    <p class="note" id="wOld" hidden style="margin:0 0 10px"></p>
     <button class="btn wide" id="syncBtn" data-need>用手機時間校時</button>
 
     <div class="card">
@@ -347,13 +510,24 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
   <section id="tab-video" hidden>
     <p class="note need-hint">連上手錶後才能用。</p>
     <div class="warn old-vid" hidden>手錶韌體太舊，沒有這個功能：請更新手錶韌體。</div>
-    <div class="card">
+    <div class="card" id="pcCard">
       <h3>電腦 <small>PC</small></h3>
       <div id="pcSt">—</div>
       <div class="sub" id="pcTitle"></div>
-      <div class="warn" id="pcErr" hidden></div>
+      <div class="bar" id="pcBar" hidden><i></i><span id="pcTip" hidden></span></div>
+      <div id="pcPos" hidden></div>
+      <div class="pc-ctl" id="pcCtl" hidden>
+        <button class="btn ghost" id="ctlPrev" title="上一部" aria-label="上一部"><svg viewBox="0 0 16 16"><path d="M2 2h2v12H2zM14 2v12L5 8z"/></svg></button>
+        <button class="btn ghost" id="ctlBack" title="倒退 10 秒（←）">-10 秒</button>
+        <button class="btn" id="ctlPause"></button>
+        <button class="btn ghost" id="ctlFwd" title="快轉 10 秒（→）">+10 秒</button>
+        <button class="btn ghost" id="ctlNext" title="下一部" aria-label="下一部"><svg viewBox="0 0 16 16"><path d="M12 2h2v12h-2zM2 2v12l9-6z"/></svg></button>
+        <button class="btn ghost" id="ctlStop" title="停止" aria-label="停止"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>
+      </div>
+      <div class="sub" id="pcUsb" hidden></div>
+      <div class="endbox" id="pcEnd" hidden></div>
     </div>
-    <div class="card">
+    <div class="card" id="urlCard">
       <h3>播放網址 <small>URL</small></h3>
       <input type="url" id="vidUrl" placeholder="https://youtu.be/…" enterkeyhint="go" autocomplete="off" data-need>
       <p class="note" id="shareSt"></p>
@@ -362,7 +536,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <button class="btn" id="vidConnect" hidden style="margin-top:8px">連線並播放</button>
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
     </div>
-    <div class="card">
+    <div class="card" id="plCard">
       <h3>播放清單 <small>PLAYLIST</small></h3>
       <div class="seg" id="plOrder"><button data-v="0">照順序播</button><button data-v="1">隨機播</button></div>
       <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時，從清單裡點開一部再分享的話，先播那一部。</p></details>
@@ -371,15 +545,43 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
       <div id="plBox" hidden><ul class="list" id="plList"></ul></div>
       <p class="note" id="plHint">分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。</p>
     </div>
+    <div class="card" id="optCard" hidden>
+      <h3>播放設定 <small>PC</small></h3>
+      <div class="sub opt-lbl">方向</div>
+      <div class="seg" id="optRotate"><button data-v="auto" data-need>自動</button><button data-v="0" data-need>不轉</button><button data-v="90" data-need>90°</button><button data-v="270" data-need>270°</button></div>
+      <p class="note" id="optRotNow" hidden></p>
+      <div class="sub opt-lbl">手錶放大</div>
+      <div class="seg" id="optScale"><button data-v="1" data-need>1 倍</button><button data-v="2" data-need>2 倍</button><button data-v="3" data-need>3 倍</button><button data-v="4" data-need>4 倍</button></div>
+      <div class="sub opt-lbl">聲音</div>
+      <div class="seg" id="optMute"><button data-v="0" data-need>放聲音</button><button data-v="1" data-need>不放聲音</button></div>
+      <div class="sub opt-lbl">音量</div>
+      <div class="row"><input type="range" id="optVolume" min="0" max="100" step="5" data-need><span class="val" id="optVolumeVal">--</span></div>
+      <div class="sub opt-lbl">畫面延遲</div>
+      <div class="row"><input type="number" id="optDelay" min="-2000" max="2000" step="10" inputmode="numeric" data-need><span class="sub">毫秒</span><button class="btn ghost sm" id="optDelaySave" data-need>套用</button></div>
+      <details class="help"><summary>說明</summary><p class="note">下一部影片開始照新的設定（正在播的不變），存在這台電腦，下次打開也一樣。<br>方向：「自動」照手錶怎麼拿著轉（手錶裡的六軸感測器）：直著拿不轉、往左轉著看轉 90°、往右轉著看轉 270°、倒過來轉 180°，播放中轉手錶，畫面也跟著轉（拿穩後 1 秒內）。手錶平放在桌上看不出方向，用最後一次立起來時的。也可以固定一個方向：手錶橫著看畫面比較大，轉 90° = 手錶往左轉著看，270° = 往右轉。<br>手錶放大：越大越順、越糊；1 倍最清楚但最慢。<br>聲音、音量：電腦播的聲音（手錶沒有喇叭）。<br>畫面延遲：聲音和畫面對不上時調，例如藍牙耳機約 200；負的 = 畫面早一點。<br>用指令開（python scripts/video.py --listen --rotate 90 這樣）的話，指令寫的優先。</p></details>
+    </div>
     <details class="card how">
       <summary>怎麼用</summary>
+      <div id="howPc" hidden>
       <ol>
-        <li>手錶用 USB 插在電腦上，電腦執行 <b class="k">python scripts/video.py --listen</b>（一直開著）。</li>
+        <li>手錶用 USB 插在電腦上，雙擊桌面（或開始功能表）的 <b class="k">CyberWatch</b>：電腦程式自己在背景開好，就打開這個視窗。</li>
+        <li>貼上 YouTube 等網址按「在手錶播放」。手機分享的也會顯示在這裡；播放清單列在「播放清單」，點一部就跳過去。</li>
+        <li>畫面在手錶、聲音在電腦。播放中可以點、拖進度條跳到別的地方，按暫停（空白鍵）、倒退 / 快轉 10 秒（← →）、上一部 / 下一部；按停止或在手錶上往右滑結束。方向、放大、音量在「播放設定」。</li>
+        <li>暫停時手錶停在那一張（暫停中拖進度條，手錶換成那裡的畫面）。暫停超過 10 分鐘，手錶先回到原本的畫面，按繼續再回來接著播。</li>
+        <li>關掉這個視窗，電腦程式還在背景（手機分享的照樣播）。要結束按左下角的「結束電腦程式」：燒錄手錶韌體、改用指令開之前要先結束（不然手錶的 USB 被它開著）。</li>
+      </ol>
+      <p class="note">播放中手錶的 USB 在傳畫面：「狀態」的電量是播放前讀到的，錶面、倒數、任務、設定要停止或播完才能改。</p>
+      <p class="note">要放到工作列：在開始功能表的 CyberWatch 按右鍵 →「釘選到工作列」。不要釘選打開後的這個視窗，也不用按瀏覽器的「安裝」：那樣打開的不會自己開電腦程式。用指令開也可以：<b class="k">python scripts/video.py --listen</b>（網頁在 <b class="k" id="pcUrl">http://127.0.0.1:8770</b>）。</p>
+      </div>
+      <div id="howPhone">
+      <ol>
+        <li>手錶用 USB 插在電腦上，電腦打開 <b class="k">CyberWatch</b>（桌面的圖示；或執行 <b class="k">python scripts/video.py --listen</b>）。關掉視窗也沒關係，電腦程式在背景等。</li>
         <li>手機 YouTube 按「分享」→ 選 <b class="k">CyberWatch</b>：這個網頁打開後自動送出。也可以把網址貼在上面。播放清單會一部接一部播，清單列在「播放清單」，點一部就跳過去。</li>
         <li>先從主畫面的 CyberWatch 打開、連上手錶，之後<b>不要關掉</b>（切到 YouTube 沒關係）：分享時直接用這個連線，不用再連。</li>
         <li>畫面在手錶、聲音在電腦。手錶往右滑或按「停止」結束；播放中再分享一部就換成新的。</li>
       </ol>
       <p class="note">分享選單裡沒有 CyberWatch：用 Chrome 選單的「加到主畫面」→「安裝」把這個網頁裝起來（以前裝過的話先移除再裝一次）。</p>
+      </div>
     </details>
   </section>
 
@@ -424,7 +626,7 @@ footer { text-align: center; font-size: 12px; color: #4f6469; margin-top: 24px; 
     <details class="help"><summary>說明</summary><p class="note">藍牙只能在手錶上關（關了網頁就斷線）。</p></details>
   </section>
 </main>
-<footer>CyberWatch 網頁 <span id="pageVer"></span> · <a id="demoLink" href="?demo">示範模式</a></footer>
+<footer>CyberWatch 網頁 <span id="pageVer"></span><span class="demo-sep"> · <a id="demoLink" href="?demo">示範模式</a></span></footer>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
@@ -440,13 +642,21 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
 // 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
 const PROTO = 6;
-const PAGE_VER = '2026-12-10.7';
+const PAGE_VER = '2026-12-15.2';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
+const PC_REQ_TIMEOUT = 12000;  // 電腦版：video.py 轉給手錶前可能要等手錶剛結束影片、不丟資料（最多 3 秒），再等手錶回應
+const PC_RETRY_MS = 3000;      // 電腦版：連不上 video.py 時每 3 秒再試（一直試：video.py 晚點才開也會自己連上）
 const WRITE_CHUNK = 500;    // 一次 write 最多 500 bytes（超過 MTU 時 Android 自動用 long write）
 const DEMO = new URLSearchParams(location.search).has('demo');
 // 已安裝網頁（WebAPK）的視窗：告訴 sw.js，分享進來時它才會把分享交給這個視窗、不重新載入（示範模式加 &app 假裝是）
 const DEMO_APP = DEMO && new URLSearchParams(location.search).has('app');
 const IS_APP = DEMO_APP || ['standalone', 'minimal-ui', 'fullscreen'].some(m => matchMedia(`(display-mode: ${m})`).matches);
+// 電腦版（video.py --listen 送的網頁有 <meta name="cw-pc">）：不用藍牙，連 video.py（見檔案開頭）
+const PC = !DEMO && !!document.querySelector('meta[name="cw-pc"]');
+// 電腦版：桌面的 CyberWatch（scripts/pc_app.pyw）開的 App 視窗（網址有 ?pcapp；重新整理後網址沒了，記在 sessionStorage）
+const PC_APP = PC && (new URLSearchParams(location.search).has('pcapp') || sessionStorage.getItem('pcapp') === '1');
+const HOST = PC ? '電腦' : '手機';             // 「用手機時間校時」「比手機快」
+const LINK_NAME = PC ? '電腦程式' : '藍牙';    // 連線紀錄
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -474,15 +684,21 @@ const ERR_ZH = {
   'bad color': '顏色不正確', 'storage error': '手錶存檔失敗', 'bad date': '日期不正確',
   'no such day': '找不到這個倒數日（可能已經刪掉了）', 'no such task': '找不到這個任務（可能已經刪掉了）',
   'too many': '已經到上限了', 'bad order': '順序不對（清單可能在別的地方改過了）',
-  'no pc': '電腦沒有在等：手錶用 USB 插著電腦，電腦執行 video.py --listen', 'bad url': '網址不正確（要 http:// 或 https:// 開頭）',
+  'no pc': '電腦沒有在等：手錶用 USB 插著電腦，電腦打開 CyberWatch（或執行 video.py --listen）', 'bad url': '網址不正確（要 http:// 或 https:// 開頭）',
   'url too long': '網址太長', 'busy': '手錶正在響鬧鈴，等一下再播',
-  'no list': '播放清單已經換了（電腦重開過，或分享了別的）', 'bad index': '清單裡沒有這一部'
+  'no list': '播放清單已經換了（電腦重開過，或分享了別的）', 'bad index': '清單裡沒有這一部',
+  // 電腦版（video.py 回的）
+  'no watch': '手錶沒有用 USB 插著電腦（插上後會自己連上）', 'watch busy': '手錶正在播影片（USB 在傳畫面），停止或播完後才能用',
+  'no reply': '手錶沒有回應', 'bad value': '設定值不對', 'not playing': '沒有在播',
+  'not seekable': '這部不能跳、不能暫停（直播）'
 };
 const TILES_PER_PAGE = 6;   // 手錶 App 選單一頁幾個（app_launcher.ino）
 function errText(e) {
   if (e instanceof WatchError) return ERR_ZH[e.message] || e.message;
   const m = String(e && e.message || e);
   if (m === 'NO_SERVICE') return '找不到控制服務：在手機藍牙設定「忘記」CyberWatch 再重新配對（或手錶韌體太舊）';
+  if (m === 'PC_DOWN' || (PC && /failed to fetch|networkerror|^HTTP \d/i.test(m)))
+    return '連不上電腦程式（沒開？雙擊桌面的 CyberWatch）';
   if (/timeout/i.test(m)) return '手錶沒有回應';
   if (/auth|secur|encrypt|insufficient/i.test(m)) return '需要配對：在手機藍牙設定配對 CyberWatch';
   if (/disconnect|not connected/i.test(m)) return '已斷線';
@@ -555,6 +771,40 @@ async function waitAdvert(dev, ms) {
   } finally {
     ac.abort();
     if (onAdv) dev.removeEventListener('advertisementreceived', onAdv);
+  }
+}
+
+// ===== 傳輸：電腦（video.py --listen 送的網頁） =====
+// 請求：POST /api 一行 JSON，回應就是那一則的回應。事件：GET /events（Server-Sent Events，一則一行 JSON）。
+// 事件的連線接上就算連上（video.py 會先送一次目前的狀態），斷了 = video.py 關掉了
+class PcLink {
+  constructor() { this.onLine = null; this.onLost = null; this.es = null; }
+  open() {
+    return new Promise((resolve, reject) => {
+      const es = this.es = new EventSource('events');
+      let opened = false;
+      es.onopen = () => { opened = true; resolve(); };
+      es.onmessage = ev => { if (this.onLine) this.onLine(ev.data); };
+      es.onerror = () => {  // 不用 EventSource 自己的重連：斷了就照網頁的自動重新連線（重新 hello、讀資料）
+        es.close();
+        if (this.es !== es) return;
+        this.es = null;
+        if (!opened) reject(new Error('PC_DOWN'));
+        else if (this.onLost) this.onLost();
+      };
+    });
+  }
+  async writeLine(s) {
+    const r = await fetch('api', { method: 'POST', cache: 'no-store', body: s,
+      headers: { 'Content-Type': 'application/json', 'X-CW': '1' } });  // X-CW：video.py 只收這個網頁自己送的
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const line = (await r.text()).trim();
+    if (line && this.onLine) this.onLine(line);
+  }
+  close() {
+    const es = this.es;
+    this.es = null;
+    if (es) es.close();
   }
 }
 
@@ -670,7 +920,8 @@ class DemoLink {
     if (m.op === 'stop') {
       this.clearPcTimers();
       r.was = this.pc.st === 'play' ? 1 : 0;
-      if (this.pc.st !== 'off') this.setPc({ st: 'idle', ...(this.pc.t ? { t: this.pc.t } : {}) });
+      const busy = this.pc.st === 'play' || this.pc.st === 'load';
+      if (this.pc.st !== 'off') this.setPc({ st: 'idle', ...(this.pc.t ? { t: this.pc.t } : {}), ...(busy ? { end: 'stop' } : {}) });
       return;
     }
     if (m.op === 'pl.jump') {
@@ -686,7 +937,7 @@ class DemoLink {
     this.clearPcTimers();
     const later = (ms, fn) => this.pcTimers.push(setTimeout(fn, ms));
     later(0, () => this.setPc({ st: 'load' }));
-    if (/bad/.test(m.url)) later(1800, () => this.setPc({ st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable' }));
+    if (/bad/.test(m.url)) later(1800, () => this.setPc({ st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable', end: 'err' }));
     else if (/[?&]list=/.test(m.url)) {
       later(1500, () => {
         const names = ['開場：城市夜景空拍', '第一章 霓虹街道上的追逐（4K 收藏版，標題比較長的會換行）', '貓咪睡午覺 10 分鐘', '下雨聲・讀書用',
@@ -702,7 +953,9 @@ class DemoLink {
       this.plK = -1;
       const t = '示範影片 ' + m.url.replace(/^https?:\/\//, '').slice(0, 24);
       later(1800, () => this.setPc({ st: 'play', t }));
-      later(16000, () => this.setPc({ st: 'idle', t }));
+      // 網址有 noreply：假裝播到一半手錶沒回應（2026-12-15 使用者遇到的）
+      if (/noreply/.test(m.url)) later(7000, () => this.setPc({ st: 'idle', t, end: 'err', err: '手錶 5 秒沒有回應（USB 傳輸卡住了，或手錶重開機了）' }));
+      else later(16000, () => this.setPc({ st: 'idle', t, end: 'done' }));
     }
   }
   // 假電腦從清單的第 k 部開始播：準備 1.2 秒、播 7 秒，接著下一部
@@ -710,7 +963,7 @@ class DemoLink {
     this.clearPcTimers();
     const pl = this.pl, n = pl.items.length;
     const step = k => {
-      if (k >= n) { this.setPc({ st: 'idle', t: this.pc.t }); return; }
+      if (k >= n) { this.setPc({ st: 'idle', t: this.pc.t, end: 'all' }); return; }
       this.plK = k;
       const t = `[${k + 1}/${n}] ${pl.items[k]}`;
       this.setPc({ st: 'load', t });
@@ -779,8 +1032,10 @@ const app = {
   dev: null, link: null, hello: null, status: null, set: null,
   offset: null,      // 手錶時間 − 手機時間（毫秒）
   autoSynced: false, userClosed: false, retry: 0, retryTimer: 0,
+  pcQuit: false, optDrag: false,  // 電腦版：按了「結束電腦程式」、正在拖音量
   note: null, days: null, tasks: null,  // 手錶上的錶面文字、倒數日、任務（null = 還沒讀到）
-  pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err,pl,k}，手錶給的
+  pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err,pl,k}，手錶給的（電腦版：video.py 給的，多了 usb、usbBusy、busy、pos、dur、opt）
+  pcAt: 0,           // 收到 pc 的時間（電腦版：播到第幾秒從這裡往前推）
   pl: null,          // 目前分享的播放清單 {id,name,n,total,sh,items,done,busy}（pl.get 讀的；id = pc.pl）
   share: null,       // 分享進來、還沒送出的網址（連上手錶就送）
   shareMode: 'pending', shareWhy: '',  // 分享能不能用這個視窗的連線（renderShareSt()）、上次分享為什麼重新打開了網頁
@@ -803,7 +1058,7 @@ function request(op, args) {
     log('→ ' + line);
     return new Promise((resolve, reject) => {
       // 點陣圖那種長的（兩行的任務最多約 9KB）要分好幾次寫，手錶還要存檔：每個字多等 1ms
-      const timer = setTimeout(() => { pending.delete(i); reject(new Error('timeout')); }, REQ_TIMEOUT + line.length);
+      const timer = setTimeout(() => { pending.delete(i); reject(new Error('timeout')); }, (PC ? PC_REQ_TIMEOUT : REQ_TIMEOUT) + line.length);
       pending.set(i, { resolve, reject, timer });
       link.writeLine(line).catch(e => {
         if (!pending.has(i)) return;
@@ -819,9 +1074,9 @@ function request(op, args) {
 }
 
 function onLine(line) {
-  log('← ' + line);
   let m;
-  try { m = JSON.parse(line); } catch { return; }
+  try { m = JSON.parse(line); } catch { log('← ' + line); return; }
+  if (!(m.ev === 'pc' && samePc(m.pc, app.pc))) log('← ' + line);  // 電腦版播放中每幾秒送一次播到第幾秒：不用記
   if (m.ev) { onEvent(m); return; }
   let id = m.i;
   // 手錶讀不懂的那一則沒有 id（-1）：一次只送一則，就是在等的那一則
@@ -849,13 +1104,80 @@ function onEvent(m) {
     toast(`手錶上${t.done ? '完成' : '取消完成'}：${t.t}`);
   }
   if (m.ev === 'pc' && m.pc) {  // 電腦的狀態變了
-    const prev = app.pc || {};
-    app.pc = m.pc;
-    renderPc();
-    loadPlaylist();  // 清單換了（編號不一樣）就重新讀
+    const prev = setPc(m.pc);
     if (m.pc.st === 'play' && prev.st !== 'play') toast('手錶開始播放' + (m.pc.t ? '：' + m.pc.t : ''));
-    else if (m.pc.st === 'idle' && m.pc.err && m.pc.err !== prev.err) toast('沒播成：' + m.pc.err, true);
+    else if (m.pc.st === 'idle' && (m.pc.end !== prev.end || m.pc.err !== prev.err || prev.st === 'play' || prev.st === 'load')) {
+      const e = endInfo(m.pc);  // 播完了、出錯停了（按了停止的不用說：自己按的）
+      if (e && e.k !== 'stop') toast(m.pc.end === 'done' && e.sub ? e.text + '：' + e.sub : e.text, e.k === 'err');
+    }
   }
+}
+
+// 電腦的狀態（事件、status 都有）：回傳之前的
+function setPc(pc) {
+  const prev = app.pc || {}, wasOk = watchOk();
+  app.pc = pc;
+  app.pcAt = Date.now();
+  loadPlaylist();  // 清單換了（編號不一樣）就重新讀；斷線時沒讀完的接著讀
+  if (samePc(pc, prev)) { renderPos(); return prev; }  // 只有播到第幾秒變了（電腦版播放中每 5 秒一次）
+  renderPc();
+  if (PC) pcLinkChanged(wasOk);
+  return prev;
+}
+// 兩個 pc 除了播到第幾秒都一樣
+const samePc = (a, b) => !!a && !!b && JSON.stringify({ ...a, pos: 0 }) === JSON.stringify({ ...b, pos: 0 });
+
+// ===== 電腦版：手錶插著沒、有沒有在播影片（播放中 USB 在傳畫面，要手錶回應的都不能用） =====
+const pcUsb = () => !!(app.pc && app.pc.usb);
+const pcBusy = () => !!(app.pc && app.pc.busy);
+// 要手錶回應的功能能不能用：手機 = 連著就能用；電腦 = 還要手錶插著、沒在播影片
+const watchOk = () => app.state === 'ready' && (!PC || (pcUsb() && !pcBusy()));
+// [data-need] 能不能按：電腦版影片分頁的不用手錶回應（video.py 自己處理），連上 video.py 就能按
+const needOk = el => PC && el.closest('#tab-video, .side-foot') ? app.state === 'ready' : watchOk();  // 側欄的「結束電腦程式」也是
+// 電腦版：video.py 還沒跟手錶讀過 hello 時（手錶沒插著、一直在播）只有 pc，沒有 fw
+const realHello = () => !!(app.hello && app.hello.fw);
+
+// 手錶插上 / 拔掉、開始 / 停止播影片：按鈕、提示跟著變；手錶有空了就把還沒讀的讀回來
+function pcLinkChanged(wasOk) {
+  renderConn();
+  refreshNeed();
+  updateFormButtons();
+  if (!wasOk && watchOk()) watchBecameFree();
+}
+async function watchBecameFree() {
+  if (!realHello()) {
+    try {
+      const h = await request('hello');
+      if (h.fw) {
+        checkProto(h);
+        app.hello = h;
+        buildSettingsUi();
+        refreshNeed();
+        updateFormButtons();
+      }
+    } catch {}
+  }
+  await refreshStatus();
+  if (watchOk() && (app.note == null || app.days == null || app.tasks == null)) await loadData();
+}
+
+// 電腦版：還沒連上 video.py 時寫什麼
+const pcDownText = () => app.userClosed ? '已中斷：按右上角「連線」重新連上電腦程式。'
+  : app.state === 'lost' ? (app.pcQuit ? '電腦程式已經結束了。要再用：雙擊桌面（或開始功能表）的 CyberWatch，這裡會自己連上。'
+    : '連不上電腦程式：雙擊桌面（或開始功能表）的 CyberWatch 就會打開它（或執行 python scripts/video.py --listen），這裡會自己連上。')
+  : '連線中…';
+// 電腦版：手錶沒接上電腦程式的原因（沒插著，或序列埠被別的程式開著）
+const noUsbText = () => app.pc && app.pc.usbBusy
+  ? `手錶（${app.pc.usbBusy}）被別的程式開著：關掉另一個電腦程式（例如用指令開的 video.py）或 Arduino 的序列埠監看，就會自己連上。`
+  : '手錶沒有用 USB 插著電腦（插上後會自己連上）。';
+
+// 清單還沒讀到時寫什麼
+function waitText() {
+  if (!PC) return app.state === 'ready' ? '讀取中…' : '連上手錶後顯示';
+  if (app.state !== 'ready') return '連上電腦程式後顯示';
+  if (!pcUsb()) return app.pc && app.pc.usbBusy ? '手錶的 USB 被別的程式開著（看「影片」分頁）' : '手錶用 USB 插上電腦後顯示';
+  if (pcBusy()) return '手錶正在播影片，停止或播完後才讀得到';
+  return '讀取中…';
 }
 
 // ===== 連線 =====
@@ -865,7 +1187,7 @@ function withTimeout(p, ms, msg) {
 }
 
 async function pickAndConnect() {
-  if (DEMO) return connect(null, false);
+  if (DEMO || PC) return connect(null, false);
   if (!navigator.bluetooth) { $('#unsupported').hidden = false; toast('這個瀏覽器不能用藍牙', true); return; }
   let dev;
   try {
@@ -890,7 +1212,10 @@ async function connect(dev, quiet) {
   try {
     let link;
     if (DEMO) link = new DemoLink();
-    else {
+    else if (PC) {
+      link = new PcLink();
+      link.onLost = onPcLost;
+    } else {
       if (app.dev !== dev) {
         if (app.dev) app.dev.removeEventListener('gattserverdisconnected', onGattDisconnected);
         app.dev = dev;
@@ -902,12 +1227,13 @@ async function connect(dev, quiet) {
     app.link = link;
     await withTimeout(link.open(), 25000, 'timeout');
     const h = await request('hello');
-    if (h.proto !== PROTO) toast(h.proto > PROTO ? '手錶韌體比網頁新：請重新整理網頁' : '手錶韌體比網頁舊：有些功能不能用', true);
+    if (!PC || h.fw) checkProto(h);  // 電腦版沒有 fw = video.py 還沒讀到手錶的（手錶有空時 watchBecameFree() 再讀）
     app.hello = h;
     buildSettingsUi();
     app.retry = 0;
     app.autoSynced = false;
     app.lastConnErr = '';
+    app.pcQuit = false;
     app.connectedAt = Date.now();
     setState('ready');
     linkEvent(`連上了（花了 ${((Date.now() - t0) / 1000).toFixed(1)} 秒${n ? `，自動重新連線第 ${n} 次` : ''}）`);
@@ -919,19 +1245,27 @@ async function connect(dev, quiet) {
     return true;
   } catch (e) {
     dropLink();
-    app.lastConnErr = String(e && e.message || e);
-    setState(app.dev || DEMO ? 'lost' : 'idle');
-    linkEvent(`${n ? `自動重新連線第 ${n} 次` : '連線'}失敗：${e && e.name && e.name !== 'Error' ? e.name + ' ' : ''}${errText(e)}`);
+    const msg = String(e && e.message || e);
+    const again = PC && quiet && msg === app.lastConnErr;  // 電腦版：video.py 沒開時每 3 秒試一次，一樣的失敗不用一直記
+    app.lastConnErr = msg;
+    setState(hasDev() ? 'lost' : 'idle');
+    if (!again) linkEvent(`${n ? `自動重新連線第 ${n} 次` : '連線'}失敗：${e && e.name && e.name !== 'Error' ? e.name + ' ' : ''}${errText(e)}`);
     if (!quiet) toast('連線失敗：' + errText(e), true);
     return false;
   }
 }
 
+function checkProto(h) {
+  if (h.proto !== PROTO) toast(h.proto > PROTO ? '手錶韌體比網頁新：請重新整理網頁' : '手錶韌體比網頁舊：有些功能不能用', true);
+}
+// 有沒有「原本的手錶」可以直接重新連（不用選）：藍牙選過的手錶；示範模式、電腦版不用選
+const hasDev = () => !!(app.dev || DEMO || PC);
+
 // 按「重新連線」「連線並播放」：先用原本的手錶直接連（不用選）。Chrome 說手錶不在附近（Android 上斷線久了、
 // Chrome 重開過，又沒有 watchAdvertisements 可以等廣播）就只能在清單裡再選一次：Chrome 選清單時會掃描，
 // 之後就連得上。跳清單要在按下去的 5 秒內（使用者手勢），「不在附近」是馬上失敗的，來得及。
 async function manualConnect() {
-  if (DEMO || app.state !== 'lost' || !app.dev) return pickAndConnect();
+  if (DEMO || PC || app.state !== 'lost' || !app.dev) return pickAndConnect();
   if (await connect(app.dev, false)) return;
   if (/no longer in range|out of range/i.test(app.lastConnErr)) pickAndConnect();
 }
@@ -964,6 +1298,18 @@ function onGattDisconnected() {
   if (!app.userClosed) reconnectNow();
 }
 
+// 電腦版：跟 video.py 的事件連線斷了（video.py 關掉了）
+function onPcLost() {
+  if (!app.link || app.state === 'connecting') return;
+  const up = app.connectedAt ? Date.now() - app.connectedAt : 0;
+  dropLink();
+  setState('lost');
+  app.lastConnErr = '';
+  linkEvent(`斷線了（連了 ${fmtSecs(up)}；${app.pcQuit ? '按了結束電腦程式' : '電腦程式關掉了？'}）`);
+  if (!app.pcQuit) toast('跟電腦程式斷線了', true);
+  if (!app.userClosed) reconnectNow();
+}
+
 // 自動重新連線：馬上連一次，不行的話隔 2、5、10、20、30 秒再試（手錶待機醒來會重開機，手機要幾秒才重新連上）。
 // 用原本的手錶（app.dev）連，不用使用者按、不用選。網頁在背景時只試第一次，回到前景（visibilitychange）從頭來。
 const RETRY_MS = [2000, 5000, 10000, 20000, 30000];
@@ -975,11 +1321,13 @@ function reconnectNow() {
 }
 async function autoAttempt() {
   app.retryTimer = 0;
-  if ((!app.dev && !DEMO) || app.userClosed || app.state === 'ready' || app.state === 'connecting'
-      || (document.hidden && app.retry > 0)) { renderPc(); return; }
+  if (!hasDev() || app.userClosed || app.state === 'ready' || app.state === 'connecting'
+      || (document.hidden && app.retry > 0 && !PC)) { renderPc(); return; }
   app.retry++;
   if (await connect(app.dev, true)) return;
-  if (app.retry <= RETRY_MS.length && !document.hidden && !app.userClosed)
+  if (PC) {  // 電腦版：一直試（本機，很快；video.py 晚點才開也會連上）
+    if (!app.userClosed) app.retryTimer = setTimeout(autoAttempt, PC_RETRY_MS);
+  } else if (app.retry <= RETRY_MS.length && !document.hidden && !app.userClosed)
     app.retryTimer = setTimeout(autoAttempt, RETRY_MS[app.retry - 1]);
   renderPc();
 }
@@ -990,11 +1338,11 @@ const fmtSecs = ms => {
 const STATE_ZH = { idle: '沒連過', connecting: '連線中', ready: '連著', lost: '斷了' };
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { app.hiddenAt = Date.now(); log(`網頁到背景（藍牙${STATE_ZH[app.state]}）`); return; }
-  log(`網頁回到前景（在背景 ${app.hiddenAt ? fmtSecs(Date.now() - app.hiddenAt) : '?'}，藍牙${STATE_ZH[app.state]}）`);
+  if (document.hidden) { app.hiddenAt = Date.now(); log(`網頁到背景（${LINK_NAME}${STATE_ZH[app.state]}）`); return; }
+  log(`網頁回到前景（在背景 ${app.hiddenAt ? fmtSecs(Date.now() - app.hiddenAt) : '?'}，${LINK_NAME}${STATE_ZH[app.state]}）`);
   registerAppWindow();
   checkUpdate();
-  if (app.state === 'lost' && (app.dev || DEMO) && !app.userClosed) reconnectNow();  // 馬上連，不等
+  if (app.state === 'lost' && hasDev() && !app.userClosed) reconnectNow();  // 馬上連，不等
   if (app.state === 'ready') {
     refreshStatus();
     if (sessionStorage.getItem('tab') === 'tasks') loadTasks();
@@ -1005,6 +1353,13 @@ document.addEventListener('visibilitychange', () => {
 // Experimental Web Platform features（有 getDevices()、watchAdvertisements()）、
 // Use the new permissions backend for Web Bluetooth（選過的手錶重新打開、Chrome 重開都記得）。剛開的時候要再選一次。
 async function autoConnect() {
+  if (PC) {  // 電腦版：直接連 video.py；沒開的話每 3 秒再試
+    if (await connect(null, true)) return;
+    app.retry = 1;
+    app.retryTimer = setTimeout(autoAttempt, PC_RETRY_MS);
+    renderPc();
+    return;
+  }
   if (DEMO || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
   try {
     const devs = await navigator.bluetooth.getDevices();
@@ -1026,25 +1381,48 @@ const CAN_AUTO = !!(navigator.bluetooth && navigator.bluetooth.getDevices);
 
 function setState(s) {
   app.state = s;
-  document.body.dataset.conn = s;
-  $('#connText').textContent = { idle: '未連線', connecting: '連線中…', ready: '已連線', lost: '已斷線' }[s];
+  renderConn();
   const b = $('#connBtn');
-  b.textContent = s === 'ready' ? '中斷' : s === 'connecting' ? '連線中' : (app.dev || DEMO) && s === 'lost' ? '重新連線' : '連線';
+  b.textContent = s === 'ready' ? '中斷' : s === 'connecting' ? '連線中' : hasDev() && s === 'lost' ? '重新連線' : '連線';
   b.disabled = s === 'connecting';
-  $$('[data-need]').forEach(el => { el.disabled = s !== 'ready'; });
-  $('#intro').hidden = s === 'ready';
+  $('#intro').hidden = s === 'ready' || (PC && s !== 'lost');  // 電腦版：連線中（本機，很快）不用顯示
   $('#pickBtn').disabled = s === 'connecting';
-  $$('.need-hint').forEach(el => { el.hidden = s === 'ready'; });
-  $$('.old-fw').forEach(el => { el.hidden = !(s === 'ready' && !hasItems()); });
-  $$('.old-vid').forEach(el => { el.hidden = !(s === 'ready' && !hasVideo()); });
+  refreshNeed();
   updateFormButtons();
   renderPc();
 }
 
+// 右上角的連線狀態。電腦版：連上 video.py 了，但手錶沒插著 / 在播影片時點變黃
+function renderConn() {
+  const s = app.state;
+  let text = { idle: '未連線', connecting: '連線中…', ready: '已連線', lost: '已斷線' }[s], conn = s;
+  if (PC && s === 'ready' && (!pcUsb() || pcBusy())) {
+    text = pcUsb() ? '播放中' : app.pc && app.pc.usbBusy ? 'USB 被占用' : '手錶沒插著';
+    conn = 'partial';
+  } else if (PC && s === 'lost' && !app.userClosed) text = app.pcQuit ? '電腦程式已結束' : '連不上電腦程式';
+  document.body.dataset.conn = conn;
+  $('#connText').textContent = text;
+  if (PC) $('#pcDown').textContent = pcDownText();
+}
+
+// [data-need] 能不能按、「連上手錶後才能改」那些提示（電腦版：手錶沒插著、在播影片時寫原因）
+function refreshNeed() {
+  $$('[data-need]').forEach(el => { el.disabled = !needOk(el); });
+  $$('.need-hint').forEach(el => {
+    const vid = !!el.closest('#tab-video');
+    el.hidden = PC && vid ? app.state === 'ready' : watchOk();
+    if (PC) el.textContent = app.state !== 'ready' ? pcDownText()
+      : !pcUsb() ? noUsbText()
+      : '手錶正在播影片（USB 在傳畫面），停止或播完後才能改。';
+  });
+  $$('.old-fw').forEach(el => { el.hidden = !(watchOk() && realHello() && !hasItems()); });
+  $$('.old-vid').forEach(el => { el.hidden = !(app.state === 'ready' && !hasVideo()); });
+}
+
 // 手錶韌體有沒有錶面文字、倒數日、任務（協定 2）
 const hasItems = () => !!(app.hello && app.hello.proto >= 2);
-// 有沒有分享網址給電腦播（協定 5）
-const hasVideo = () => !!(app.hello && app.hello.proto >= 5);
+// 有沒有分享網址給電腦播（協定 5）。電腦版是 video.py 自己處理，不用看手錶
+const hasVideo = () => PC || !!(app.hello && app.hello.proto >= 5);
 
 // ===== 狀態 =====
 let statusBusy = false;
@@ -1097,6 +1475,19 @@ function appName(id) {
 function renderStatus() {
   const s = app.status;
   if (!s) return;
+  // 電腦版：播放中手錶不能回，video.py 給播放前存的（old = 幾秒前，沒有時間）；手錶沒插著（或一直在播）就只有 pc
+  $('#wOld').hidden = !(PC && (s.old != null || s.bat == null));
+  $('#wOld').textContent = !PC ? '' : s.bat == null ? (pcUsb() ? '還沒讀到手錶的資料：手錶正在播影片（USB 在傳畫面），停止或播完後就會更新。'
+      : noUsbText())
+    : s.old != null ? `手錶正在播影片（USB 在傳畫面）：下面是 ${fmtSecs(s.old * 1000)}前讀到的，停止或播完後就會更新。` : '';
+  if (PC && s.bat == null) {
+    ['#wfState', '#wfSsid', '#wfIp', '#wfNtp', '#wApp', '#wLock', '#wTimer', '#wUp', '#wHeap'].forEach(k => { $(k).textContent = '—'; });
+    $('#batPct').textContent = '--';
+    $('#batBar').style.width = '0';
+    $('#batSub').innerHTML = '&nbsp;';
+    if (s.pc) setPc(s.pc);
+    return;
+  }
   const pct = s.bat;
   $('#batPct').textContent = pct >= 0 ? pct + '%' : '--';
   $('#batBar').style.width = Math.max(0, pct) + '%';
@@ -1114,19 +1505,24 @@ function renderStatus() {
     (tm.st === 0 ? ` · ${fmtMmSs(tm.sec)}` : tm.st === 1 || tm.st === 2 ? ` · 剩 ${fmtMmSs(tm.sec)}` : '');
   $('#wUp').textContent = fmtDur(s.up);
   $('#wHeap').textContent = s.heap ? Math.round(s.heap / 1024) + ' KB' : '—';
-  $('#wFw').textContent = app.hello ? String(app.hello.fw).replace(/\s+/g, ' ') : '—';
-  if (s.pc) { app.pc = s.pc; renderPc(); loadPlaylist(); }
+  $('#wFw').textContent = realHello() ? String(app.hello.fw).replace(/\s+/g, ' ') : '—';
+  if (s.pc) setPc(s.pc);
   tickClock();
 }
 
 // 手錶時間每秒自己走（用上次讀到的差距推算）
 function tickClock() {
   if (app.offset == null || app.state !== 'ready') return;
+  if (PC && !(app.status && app.status.bat != null)) {  // 電腦版：手錶沒插著（或還沒讀到）
+    $('#wTime').textContent = '--:--:--';
+    $('#wDate').innerHTML = $('#wDrift').innerHTML = '&nbsp;';
+    return;
+  }
   const d = new Date(Date.now() + app.offset);
   $('#wTime').textContent = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   $('#wDate').textContent = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}（${WEEK[d.getDay()]}）`;
   const dr = Math.round(app.offset / 1000);
-  $('#wDrift').textContent = dr === 0 ? '跟手機一樣' : `比手機${dr > 0 ? '快' : '慢'} ${Math.abs(dr)} 秒`;
+  $('#wDrift').textContent = dr === 0 ? `跟${HOST}一樣` : `比${HOST}${dr > 0 ? '快' : '慢'} ${Math.abs(dr)} 秒`;
 }
 setInterval(tickClock, 250);
 
@@ -1203,9 +1599,9 @@ const appCode = id => {  // App 的英文名稱（手錶上方塊的名字）
 function renderAppOrder() {
   const ul = $('#appOrder');
   const ord = app.set && app.set.aord;
-  const ok = app.state === 'ready';
+  const ok = watchOk();
   if (!ord) {
-    ul.innerHTML = `<li class="empty">${ok ? '手錶韌體太舊，不能排順序：請更新手錶韌體' : '連上手錶後顯示'}</li>`;
+    ul.innerHTML = `<li class="empty">${ok && app.set ? '手錶韌體太舊，不能排順序：請更新手錶韌體' : ok ? '讀取中…' : waitText()}</li>`;
     return;
   }
   ul.innerHTML = ord.map((id, k) => {
@@ -1376,7 +1772,7 @@ function noteRgb(c) {
 function buildNoteColors() {
   const box = $('#noteColors');
   box.innerHTML = noteColors().map((col, c) =>
-    `<button data-c="${c}" style="color:${col}" data-need aria-label="顏色 ${c + 1}"${app.state === 'ready' && hasItems() ? '' : ' disabled'}>字</button>`).join('');
+    `<button data-c="${c}" style="color:${col}" data-need aria-label="顏色 ${c + 1}"${watchOk() && hasItems() ? '' : ' disabled'}>字</button>`).join('');
   renderFace();
 }
 // 點顏色：預覽換顏色；手錶上有文字就馬上換（舊韌體沒有 note.color：下次傳文字才換）
@@ -1384,7 +1780,7 @@ async function pickNoteColor(c) {
   noteColor = c;
   renderFace();
   updatePreview('note');
-  if (app.state !== 'ready' || !app.note || !app.note.t || app.note.c === c || !(app.hello && app.hello.proto >= 4)) return;
+  if (!watchOk() || !app.note || !app.note.t || app.note.c === c || !(app.hello && app.hello.proto >= 4)) return;
   try {
     await request('note.color', { c });
     app.note.c = c;
@@ -1448,6 +1844,12 @@ async function itemReq(op, args, okMsg) {
 
 // 連上時把手錶上的資料讀回來
 async function loadData() {
+  if (PC && !watchOk()) {  // 電腦版：手錶沒插著、在播影片 → 有空時 watchBecameFree() 再讀
+    renderFace();
+    renderDays();
+    renderTasks();
+    return;
+  }
   if (!hasItems()) {
     app.note = app.days = app.tasks = null;
   } else {
@@ -1462,7 +1864,9 @@ async function loadData() {
       const t = await request('task.list');
       app.tasks = t.tasks || [];
     } catch (e) {
-      if (app.state === 'ready') toast('讀取手錶資料失敗：' + errText(e), true);
+      // 電腦版：讀到一半手錶開始播影片 / 被拔掉 → 有空時再讀，不用跳錯誤
+      if (watchOk() && !(PC && e instanceof WatchError && /^(watch busy|no watch)$/.test(e.message)))
+        toast('讀取手錶資料失敗：' + errText(e), true);
     }
   }
   renderFace();
@@ -1475,7 +1879,7 @@ async function loadData() {
 // 字放大以前存在手錶上的錶面文字（點陣圖高 28）：用現在的大字重畫、重傳。放不下的維持原樣、提示改短
 async function upgradeNote() {
   const L = lim(), n = app.note;
-  if (app.state !== 'ready' || !n || !n.t || !n.h || !(n.h < L.nh)) return;
+  if (!watchOk() || !n || !n.t || !n.h || !(n.h < L.nh)) return;
   const r = checkText(n.t, 'note');
   if (r.err || !r.bm) { toast('錶面文字換成大字後太長，請到「錶面」分頁改短一點再傳', true); return; }
   try {
@@ -1489,7 +1893,7 @@ async function upgradeNote() {
 // 字放大以前存在手錶上的任務（點陣圖高 28）：用現在的大字重畫、重傳。新的字放不下的維持原樣
 async function upgradeTasks() {
   const L = lim();
-  if (app.state !== 'ready' || !app.tasks || !(L.th > L.h)) return;
+  if (!watchOk() || !app.tasks || !(L.th > L.h)) return;
   const old = app.tasks.filter(t => t.h && t.h < L.th);  // 沒有 h = 舊韌體
   let n = 0;
   for (const t of old) {
@@ -1507,11 +1911,11 @@ async function upgradeTasks() {
   if (n) { renderTasks(); toast(`已把 ${n} 個任務換成手錶上的大字`); }
 }
 async function loadTasks() {
-  if (app.state !== 'ready' || !hasItems()) return;
+  if (!watchOk() || !hasItems()) return;
   try { app.tasks = (await request('task.list')).tasks || []; renderTasks(); } catch {}
 }
 async function loadDays() {
-  if (app.state !== 'ready' || !hasItems()) return;
+  if (!watchOk() || !hasItems()) return;
   try {
     const r = await request('day.list');
     app.days = r.days || [];
@@ -1522,7 +1926,7 @@ async function loadDays() {
 // 新增 / 編輯的表單：按鈕文字、能不能按
 let dayEditId = 0, taskEditId = 0, openDay = 0, openTask = 0;
 function updateFormButtons() {
-  const ok = app.state === 'ready' && hasItems();
+  const ok = watchOk() && hasItems();
   $$('#tab-face [data-need], #tab-days [data-need], #tab-tasks [data-need]').forEach(el => { el.disabled = !ok; });
   $('#dayFormTitle').textContent = dayEditId ? '編輯倒數日' : '新增倒數日';
   $('#daySave').textContent = dayEditId ? '儲存' : '新增';
@@ -1538,7 +1942,7 @@ function updateFormButtons() {
 // ===== 錶面 =====
 function renderFace() {
   const set = app.set || {};
-  const ok = app.state === 'ready' && hasItems();
+  const ok = watchOk() && hasItems();
   let s = '';
   if (ok && set.top === 1) s = app.note && app.note.t ? '' : '還沒有文字，錶面先顯示 DAY / WK。';
   else if (ok && set.top === 2) {
@@ -1565,7 +1969,7 @@ async function sendNote() {
   } catch (e) {
     toast('傳送失敗：' + errText(e), true);
   }
-  $('#noteSend').disabled = !(app.state === 'ready' && hasItems());
+  $('#noteSend').disabled = !(watchOk() && hasItems());
   renderFace();
 }
 
@@ -1607,11 +2011,11 @@ function faceDay() {
 
 function renderDays() {
   const ul = $('#dayList');
-  const ok = app.state === 'ready' && hasItems();
+  const ok = watchOk() && hasItems();
   const set = app.set || {};
   $('#dayCount').textContent = app.days ? `${app.days.length} / ${lim().days}` : '';
   if (!app.days) {
-    ul.innerHTML = `<li class="empty">${ok ? '讀取中…' : '連上手錶後顯示'}</li>`;
+    ul.innerHTML = `<li class="empty">${ok ? '讀取中…' : PC ? waitText() : '連上手錶後顯示'}</li>`;
     $('#dayFace').textContent = '';
     return;
   }
@@ -1698,11 +2102,11 @@ $('#dayList').onclick = async e => {
 // ===== 任務 =====
 function renderTasks() {
   const ul = $('#taskList');
-  const ok = app.state === 'ready' && hasItems();
+  const ok = watchOk() && hasItems();
   const ts = app.tasks;
   $('#taskCount').textContent = ts ? `完成 ${ts.filter(t => t.done).length} · 共 ${ts.length} / ${lim().tasks}` : '';
   $('#taskClear').disabled = !ok || !ts || !ts.some(t => t.done);
-  if (!ts) { ul.innerHTML = `<li class="empty">${ok ? '讀取中…' : '連上手錶後顯示'}</li>`; return; }
+  if (!ts) { ul.innerHTML = `<li class="empty">${ok ? '讀取中…' : PC ? waitText() : '連上手錶後顯示'}</li>`; return; }
   if (!ts.length) { ul.innerHTML = '<li class="empty">沒有任務</li>'; return; }
   ul.innerHTML = ts.map((t, k) => {
     const acts = openTask !== t.id ? '' : `<div class="acts">` +
@@ -1780,17 +2184,40 @@ $('#taskList').onclick = async e => {
 
 // ===== 影片：分享網址給電腦播（手錶從 USB 轉給電腦的 video.py --listen） =====
 const PC_ST = { off: '電腦沒有在等', idle: '等待中', load: '準備中…', play: '播放中' };
+// 上一部怎麼結束的（電腦的 end，2026-12-15 使用者分不出手錶是出錯停了還是全部播完了）。
+// 回傳 { k: ok / err / stop, text, sub }；沒有結果回傳 null。舊的電腦程式、韌體沒有 end：有 err 就當出錯
+const END_ZH = { done: '播完了', all: '播放清單全部播完了', stop: '停止了（按了停止）', swipe: '停止了（在手錶上往右滑）',
+  switch: '停了：手錶切到別的畫面（例如計時器時間到）' };
+function endInfo(p) {
+  if (!p || p.st !== 'idle') return null;
+  const t = p.t || '';
+  if (p.end === 'err' || (!p.end && p.err)) return { k: 'err', text: '出錯停了：' + (p.err || '原因不明（看電腦程式的記錄）'), sub: t && '停在：' + t };
+  if (!END_ZH[p.end]) return null;
+  if (p.end === 'all') return { k: 'ok', text: END_ZH.all, sub: p.err ? '最後一部沒播成：' + p.err : t && '最後一部：' + t };
+  return { k: p.end === 'done' ? 'ok' : 'stop', text: END_ZH[p.end], sub: t };
+}
 const findUrl = s => { const m = String(s || '').match(/https?:\/\/[^\s<>"']+/i); return m ? m[0] : null; };
 
 function renderPc() {
   const p = app.state === 'ready' && hasVideo() ? app.pc : null;
   const st = p ? p.st : '';
-  $('#pcSt').textContent = p ? (PC_ST[st] || st) : '—';
-  $('#pcSt').dataset.st = st;
-  $('#pcTitle').textContent = st === 'off' ? '手錶用 USB 插著電腦，電腦執行 video.py --listen 後會變成「等待中」'
-    : (st === 'load' || st === 'play') && p.t ? p.t : '';
-  $('#pcErr').hidden = !(st === 'idle' && p.err);
-  $('#pcErr').textContent = st === 'idle' && p.err ? '上一部沒播成：' + p.err : '';
+  const paused = PC && st === 'play' && !!p.paused;  // 電腦版按了暫停
+  $('#pcSt').textContent = !p ? '—' : paused ? '已暫停' : PC_ST[st] || st;
+  $('#pcSt').dataset.st = paused ? 'pause' : st;
+  const idleHint = PC && st === 'idle';  // 電腦版的「現在播放」沒在播時寫怎麼開始
+  $('#pcTitle').textContent = st === 'off' ? '手錶用 USB 插著電腦，電腦打開 CyberWatch（或執行 video.py --listen）後會變成「等待中」'
+    : (st === 'load' || st === 'play') && p.t ? p.t
+    : idleHint ? '貼上網址按「在手錶播放」，或用手機分享影片，就會在手錶上播。' : '';
+  $('#pcTitle').classList.toggle('hint', st === 'off' || idleHint);
+  const e = st === 'idle' ? endInfo(p) : null;  // 上一部怎麼結束的：播完了還是出錯停了
+  $('#pcEnd').hidden = !e;
+  $('#pcEnd').dataset.k = e ? e.k : '';
+  $('#pcEnd').textContent = e ? e.text : '';
+  if (e && e.sub) $('#pcEnd').append(Object.assign(document.createElement('small'), { textContent: e.sub }));
+  $('#pcUsb').hidden = !(PC && p);
+  $('#pcUsb').textContent = !(PC && p) ? '' : pcUsb() ? `手錶：USB（${p.usb}）${pcBusy() ? '・正在傳畫面' : ''}`
+    : noUsbText();
+  renderPos();
   const h = $('#vidHint');
   const cs = app.state;
   const auto = cs === 'connecting' || !!app.retryTimer;  // 正在連，或等一下會自動再連
@@ -1798,13 +2225,249 @@ function renderPc() {
   h.hidden = !app.share;
   h.textContent = !app.share ? '' : cs === 'ready' ? '收到分享的網址，送出中…'
     : cs === 'connecting' ? `收到分享的網址：連線中${app.retry ? `（自動重新連線第 ${app.retry} 次）` : ''}，連上就送出…`
-    : auto ? `收到分享的網址：藍牙斷了，等一下自動再連（試了 ${app.retry} 次）…`
+    : auto ? `收到分享的網址：${LINK_NAME}斷了，等一下自動再連（試了 ${app.retry} 次）…`
+    : PC ? '收到分享的網址：按「連線並播放」，連上電腦程式就送出。'
     : app.dev ? '收到分享的網址：自動重新連線都沒成功，按「連線並播放」再試一次（不用選手錶）。'
     : '收到分享的網址：按「連線並播放」、選手錶，連上就送出。' + (CAN_AUTO || DEMO ? '' : '（不想每次選：看「狀態」分頁的自動連上說明）');
   $('#vidConnect').hidden = !waiting;
   renderPlOrder();
   renderPlaylist();
+  renderOpts();
 }
+
+// 電腦版：播放設定（video.py 的 --rotate、--scale、--mute、--volume、--delay，在 pc.opt）。下一部開始照新的
+function renderOpts() {
+  const o = PC && app.state === 'ready' && app.pc && app.pc.opt;
+  $('#optCard').hidden = !o;
+  if (!o) return;
+  for (const [id, v] of [['#optRotate', o.rotate], ['#optScale', o.scale], ['#optMute', o.mute]])
+    $$(id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === String(v)));
+  const rn = $('#optRotNow');
+  rn.hidden = o.rotate !== 'auto';
+  if (!rn.hidden) rn.textContent = rotNowText(app.pc);
+  const vol = $('#optVolume');
+  if (!app.optDrag) vol.value = o.volume;  // 拖到一半不要跳回去
+  $('#optVolumeVal').textContent = vol.value;
+  if (document.activeElement !== $('#optDelay')) $('#optDelay').value = o.delay;
+}
+// 方向「自動」：手錶現在怎麼拿著（pc.ori：0 / 90 / 180 / 270 = 畫面要轉幾度；pc.flat = 平放著），畫面轉幾度
+const ORI_ZH = { 0: '直的', 90: '往左轉', 180: '倒過來', 270: '往右轉' };
+const rotZh = r => r ? `轉 ${r}°` : '不轉';
+function rotNowText(p) {
+  if (!pcUsb()) return '照手錶的方向轉（手錶插上 USB 才看得到現在的方向）。';
+  if (p.ori == null) return `手錶還沒說方向（開機後一直平放著，或韌體太舊）：先用上一次的，畫面${rotZh(p.rotLast || 0)}。`;
+  const playing = p.st === 'play' && p.rot != null && p.rot !== p.ori ? `（正在播的這部${rotZh(p.rot)}）` : '';
+  return `手錶現在${ORI_ZH[p.ori]}${p.flat ? '（平放著，照最後一次立起來時的）' : ''} → 畫面${rotZh(p.ori)}${playing}。`;
+}
+async function setOpt(k, v) {
+  try {
+    const r = await request('pcset', { [k]: v });
+    app.pc = { ...app.pc, opt: r.opt };
+    toast(r.saved === 0 ? '改了，可是存不起來（下次打開會變回來）' : '好了，下一部影片開始照新的設定');
+  } catch (e) {
+    toast('沒改成：' + errText(e), true);
+  }
+  renderOpts();
+}
+function saveDelay() {
+  const v = Math.round(Number($('#optDelay').value));
+  if (!Number.isFinite(v) || v < -2000 || v > 2000) { toast('畫面延遲要在 -2000 到 2000 毫秒之間', true); return; }
+  setOpt('delay', v);
+}
+
+// 電腦版：結束電腦程式（video.py）。桌面的 CyberWatch 開的 App 視窗順便關掉
+async function quitPc() {
+  if (!confirm('結束電腦程式？\n\n正在播的會停，手機分享的影片也不會播了。\n要再用：雙擊桌面（或開始功能表）的 CyberWatch。')) return;
+  try {
+    await request('quit');
+  } catch (e) {
+    toast('結束不了：' + errText(e), true);
+    return;
+  }
+  app.pcQuit = true;
+  log('結束了電腦程式');
+  renderConn();
+  if (PC_APP) setTimeout(() => window.close(), 400);
+}
+
+// 電腦版的桌面版面（CSS 的 html.pc）要換位置的：連線狀態、版本放到側欄下面，校時按鈕放進手錶時間那格，
+// 影片分頁的播放設定和怎麼用疊成右下那一欄；「電腦」那格改叫現在播放
+function pcLayout() {
+  $('#sideFoot').prepend($('.top .conn'));
+  $('#sideFoot').append($('footer'));
+  $('#wTime').closest('.card').append($('#syncBtn'));
+  const stack = document.createElement('div');
+  stack.className = 'pc-stack';
+  stack.append($('#optCard'), $('#tab-video > .how'));
+  $('#tab-video').append(stack);
+  $('#pcCard h3').innerHTML = '現在播放 <small>NOW PLAYING</small>';
+}
+
+// 桌面的 CyberWatch 開的 App 視窗第一次打開：調成桌面版面的大小、放在螢幕中間（之後照使用者拉的大小，瀏覽器會記住）。
+// key 的 2：以前調成手機的寬度，版面改成桌面的之後要再調一次
+function fitAppWindow() {
+  if (localStorage.getItem('cwPcSized2')) return;
+  localStorage.setItem('cwPcSized2', '1');
+  const w = Math.min(1180, screen.availWidth - 40), h = Math.min(800, screen.availHeight - 40);
+  try {
+    window.resizeTo(w, h);
+    window.moveTo((screen.availLeft || 0) + Math.round((screen.availWidth - w) / 2),
+      (screen.availTop || 0) + Math.round((screen.availHeight - h) / 2));
+  } catch {}
+}
+
+// 電腦版：播到第幾秒 / 全長（video.py 每 5 秒送一次，中間自己往前推；網址、影片檔才有）
+function renderPos() {
+  const el = $('#pcPos'), bar = $('#pcBar'), p = app.pc;
+  const on = PC && app.state === 'ready' && !!p && p.st === 'play' && p.pos != null;
+  el.hidden = !on;
+  bar.hidden = !(on && p.dur > 0);  // 進度條：知道全長才有（直播沒有）
+  renderCtl();
+  if (!on) { seekDrag = null; $('#pcTip').hidden = true; return; }
+  const t = seekDrag ? seekDrag.t : pcNow();
+  el.textContent = fmtClock(t) + (p.dur ? ' / ' + fmtClock(p.dur) : '');
+  if (p.dur > 0) bar.firstElementChild.style.width = (Math.min(1, t / p.dur) * 100).toFixed(2) + '%';
+}
+
+// ===== 電腦版：播放控制（video.py 的 op seek / pause；上一部 / 下一部 = pl.jump） =====
+// 跳過去、暫停時 video.py 重新開 ffmpeg，手錶一直在影片畫面、停在最後一張
+const pcSeekable = () => PC && app.state === 'ready' && !!app.pc && app.pc.st === 'play' && app.pc.dur > 0;
+// 現在播到第幾秒：video.py 送的 pos + 之後過了多久（暫停中、剛跳過去（hold）不往前推）
+function pcNow() {
+  const p = app.pc;
+  const t = p.pos + (p.hold || p.paused ? 0 : Math.min((Date.now() - app.pcAt) / 1000, 6));
+  return p.dur ? Math.max(0, Math.min(t, p.dur)) : t;
+}
+const PC_ICON = {
+  play: '<svg viewBox="0 0 16 16"><path d="M4 2v12l10-6z"/></svg>',
+  pause: '<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>'
+};
+// 播放清單裡的第幾部（不是清單的話 -1）
+const pcListK = () => {
+  const p = app.pc, pl = app.pl;
+  return p && pl && p.pl && pl.id === p.pl && p.k >= 0 ? p.k : -1;
+};
+function renderCtl() {
+  const p = app.pc, ctl = $('#pcCtl');
+  ctl.hidden = !(PC && app.state === 'ready' && !!p && (p.st === 'play' || p.st === 'load'));
+  if (ctl.hidden) return;
+  const ok = pcSeekable(), paused = ok && !!p.paused;
+  $('#pcBar').classList.toggle('off', !ok);
+  for (const id of ['#ctlBack', '#ctlFwd', '#ctlPause']) $(id).disabled = !ok;
+  const b = $('#ctlPause');
+  if (b.dataset.v !== String(paused)) {  // 換的時候才改（滑鼠正按著時不要換掉裡面的東西）
+    b.dataset.v = String(paused);
+    b.innerHTML = paused ? PC_ICON.play + '繼續' : PC_ICON.pause + '暫停';
+    b.title = (paused ? '繼續' : '暫停') + '（空白鍵）';
+  }
+  const k = pcListK(), total = app.pl ? app.pl.total : 0;
+  $('#ctlPrev').hidden = $('#ctlNext').hidden = k < 0;  // 不是播放清單：沒有上一部 / 下一部
+  $('#ctlPrev').disabled = !(k > 0);
+  $('#ctlNext').disabled = !(k >= 0 && k < total - 1);
+}
+
+// 網頁先移過去（video.py 處理好會送新的狀態）。t 會被限制在 0 ~ 結尾前 1 秒（同 video.py 的 SEEK_END_S）
+function pcShowAt(t, extra) {
+  const p = app.pc;
+  app.pc = { ...p, ...extra, pos: Math.max(0, Math.min(t, p.dur - 1)), hold: 1 };
+  app.pcAt = Date.now();
+  renderPos();
+  return app.pc.pos;
+}
+async function pcSeek(t) {
+  if (!pcSeekable()) return;
+  t = pcShowAt(t);
+  try {
+    await request('seek', { t: Math.round(t * 10) / 10 });
+  } catch (e) {
+    toast('沒跳過去：' + errText(e), true);
+  }
+}
+// 倒退 / 快轉：連按幾下合成一次送（video.py 每跳一次都要重新開 ffmpeg）
+let skipTimer = 0;
+function pcSkip(d) {
+  if (!pcSeekable()) return;
+  const t = pcShowAt(pcNow() + d);
+  clearTimeout(skipTimer);
+  skipTimer = setTimeout(() => pcSeek(t), 350);
+}
+async function pcPause() {
+  if (!pcSeekable()) return;
+  clearTimeout(skipTimer);
+  const on = !app.pc.paused;
+  const q = { ...app.pc, pos: pcNow(), hold: 1 };
+  if (on) q.paused = 1; else delete q.paused;
+  app.pc = q;
+  app.pcAt = Date.now();
+  renderPc();
+  try {
+    await request('pause', { on: on ? 1 : 0 });
+  } catch (e) {
+    toast((on ? '沒暫停：' : '沒繼續：') + errText(e), true);
+  }
+}
+function pcStep(dk) {
+  const k = pcListK();
+  if (k >= 0 && app.pl && k + dk >= 0 && k + dk < app.pl.total) jumpTo(k + dk);
+}
+
+// 進度條：按下去就跳到那裡，拖的時候顯示那裡的時間，放開才送
+let seekDrag = null;  // 拖到一半：{ t }
+function barTime(e) {
+  const r = $('#pcBar').getBoundingClientRect();
+  return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * app.pc.dur;
+}
+function showTip(e, t) {
+  const tip = $('#pcTip'), r = $('#pcBar').getBoundingClientRect();
+  tip.hidden = false;
+  tip.textContent = fmtClock(t);
+  tip.style.left = Math.max(0, Math.min(r.width, e.clientX - r.left)) + 'px';
+}
+$('#pcBar').addEventListener('pointerdown', e => {
+  if (!pcSeekable() || e.button !== 0) return;
+  e.preventDefault();
+  $('#pcBar').setPointerCapture(e.pointerId);
+  seekDrag = { t: barTime(e) };
+  showTip(e, seekDrag.t);
+  renderPos();
+});
+$('#pcBar').addEventListener('pointermove', e => {
+  if (!pcSeekable()) { $('#pcTip').hidden = true; return; }
+  const t = barTime(e);
+  showTip(e, t);
+  if (seekDrag) { seekDrag.t = t; renderPos(); }
+});
+$('#pcBar').addEventListener('pointerup', e => {
+  if (!seekDrag) return;
+  const t = barTime(e);
+  seekDrag = null;
+  if (!e.target.matches(':hover')) $('#pcTip').hidden = true;
+  pcSeek(t);
+});
+$('#pcBar').addEventListener('pointercancel', () => { seekDrag = null; $('#pcTip').hidden = true; renderPos(); });
+$('#pcBar').addEventListener('pointerleave', () => { if (!seekDrag) $('#pcTip').hidden = true; });
+$('#ctlBack').onclick = () => pcSkip(-10);
+$('#ctlFwd').onclick = () => pcSkip(10);
+$('#ctlPause').onclick = pcPause;
+$('#ctlPrev').onclick = () => pcStep(-1);
+$('#ctlNext').onclick = () => pcStep(1);
+$('#ctlStop').onclick = () => stopVideo();
+// 鍵盤（影片分頁）：空白鍵暫停 / 繼續、← → 倒退 / 快轉 10 秒。在輸入框、別的按鈕上不管
+document.addEventListener('keydown', e => {
+  if (!PC || $('#tab-video').hidden || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const k = e.key === ' ' ? 'pause' : e.key === 'ArrowLeft' ? -10 : e.key === 'ArrowRight' ? 10 : null;
+  if (k === null || !pcSeekable()) return;
+  const el = e.target;
+  if (el.closest && el.closest('input, textarea, select, a, summary, [contenteditable], button') && !el.closest('#pcCtl')) return;
+  e.preventDefault();  // （焦點在播放控制的按鈕上時，空白鍵不要變成按那個按鈕）
+  if (k === 'pause') { if (!e.repeat) pcPause(); } else pcSkip(k);
+});
+const fmtClock = sec => {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = pad2(sec % 60);
+  return h ? `${h}:${pad2(m)}:${x}` : `${m}:${x}`;
+};
+setInterval(() => { if (PC && !document.hidden) renderPos(); }, 500);
 
 // 分享能不能直接用這個視窗的連線（sw.js 認得這個視窗 = ready），和上次分享為什麼重新打開了網頁
 const SHARE_ST = {
@@ -1833,10 +2496,11 @@ function explainShareReload(info) {
   renderShareSt();
 }
 
-// 藍牙連上 / 斷線 / 重新連線失敗：記在通訊紀錄（留到下次打開），影片分頁顯示最後一則（分享後還要重連時，看得出什麼時候、為什麼）
+// 藍牙（電腦版：跟 video.py 的連線）連上 / 斷線 / 重新連線失敗：記在通訊紀錄（留到下次打開），
+// 影片分頁顯示最後一則（分享後還要重連時，看得出什麼時候、為什麼）
 function linkEvent(s) {
-  log('藍牙：' + s);
-  $('#linkSt').textContent = `藍牙 ${new Date().toTimeString().slice(0, 5)}：${s}`;
+  log(LINK_NAME + '：' + s);
+  $('#linkSt').textContent = `${LINK_NAME} ${new Date().toTimeString().slice(0, 5)}：${s}`;
 }
 
 // 有沒有新版網頁（已安裝的網頁從最近使用的 App 打開時不會重新載入，會一直用舊版）
@@ -1891,9 +2555,9 @@ async function sendShare() {
 }
 
 // ===== 播放清單：隨機開關（記在手機上）、目前分享的清單（電腦送給手錶存著的：pl.get 讀、點一部 pl.jump） =====
-const PL_PAGE = 20;  // pl.get 一次讀幾部（手錶最多回 PL_PAGE）
-// 有沒有播放清單的功能（協定 6）
-const hasPlaylist = () => !!(app.hello && app.hello.proto >= 6);
+const PL_PAGE = PC ? 100 : 20;  // pl.get 一次讀幾部（手錶最多回 20；電腦版是 video.py 回，最多 100）
+// 有沒有播放清單的功能（協定 6）。電腦版是 video.py 自己處理
+const hasPlaylist = () => PC || !!(app.hello && app.hello.proto >= 6);
 function getShuffle() { try { return localStorage.getItem('cwShuffle') === '1'; } catch { return false; } }
 function setShuffle(on) {
   try { localStorage.setItem('cwShuffle', on ? '1' : '0'); } catch {}
@@ -1956,7 +2620,7 @@ function renderPlaylist() {
   if (listSig !== plListSig) {
     plListSig = listSig;
     $('#plList').innerHTML = pl.items.map((t, i) => `<li data-k="${i}"><button class="pli"${ready ? '' : ' disabled'}>`
-      + `<span class="no">${i + 1}</span><span class="t">${esc(t || '（沒有標題）')}</span></button></li>`).join('');
+      + `<span class="no">${i + 1}</span><span class="t" title="${esc(t || '')}">${esc(t || '（沒有標題）')}</span></button></li>`).join('');
   }
   // 正在播的那一部：只改那兩列（整個重畫的話，手指剛好按著時那一下會點不到）
   const tag = p.st === 'play' ? '播放中' : p.st === 'load' ? '準備中' : '上次播的';
@@ -2023,7 +2687,7 @@ function takeShare(sp) {
   app.shareTries = 0;
   renderPc();
   if (app.state === 'ready') sendShare();  // 沒連上的話 connect() 連上後送
-  else if (app.state === 'lost' && (app.dev || DEMO)) {
+  else if (app.state === 'lost' && hasDev()) {
     // 開著的網頁在背景時斷線了：用原本的手錶自動重連（不用按、不用選，失敗會再試），連上就送
     app.userClosed = false;
     reconnectNow();
@@ -2060,6 +2724,11 @@ function showTab(t) {
   if (!$('#tab-' + t)) t = 'status';
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   $$('main > section').forEach(s => { s.hidden = s.id !== 'tab-' + t; });
+  if (PC) {  // 電腦版：內容最上面的大標題
+    const b = $(`#tabs button[data-tab="${t}"]`);
+    $('#pcHead').textContent = b.textContent;
+    $('#pcHeadEn').textContent = b.dataset.en;
+  }
   sessionStorage.setItem('tab', t);
   if (t === 'tasks') loadTasks();  // 手錶上可能勾過（事件漏掉的話）
   if (t === 'video') { plShownK = null; renderPlaylist(); }  // 分頁沒顯示時量不到位置：現在捲到正在播的那一部
@@ -2075,7 +2744,7 @@ $('#pickBtn').onclick = () => pickAndConnect();
 $('#syncBtn').onclick = async () => {
   $('#syncBtn').disabled = true;
   await syncTime(false);
-  $('#syncBtn').disabled = app.state !== 'ready';
+  $('#syncBtn').disabled = !needOk($('#syncBtn'));
 };
 $('#bri').oninput = () => { $('#briVal').textContent = $('#bri').value + '%'; };
 $('#bri').onchange = () => sendSet({ bri: +$('#bri').value });
@@ -2118,6 +2787,15 @@ $('#plList').onclick = e => {
 };
 $('#updBtn').onclick = () => location.reload();
 $('#vidConnect').onclick = () => manualConnect();
+$('#pcQuit').onclick = quitPc;
+$$('#optRotate button, #optScale button, #optMute button').forEach(b => {
+  b.onclick = () => setOpt({ optRotate: 'rotate', optScale: 'scale', optMute: 'mute' }[b.parentNode.id],
+    b.dataset.v === 'auto' ? 'auto' : +b.dataset.v);
+});
+$('#optVolume').oninput = () => { app.optDrag = true; $('#optVolumeVal').textContent = $('#optVolume').value; };
+$('#optVolume').onchange = () => { app.optDrag = false; setOpt('volume', +$('#optVolume').value); };
+$('#optDelaySave').onclick = saveDelay;
+$('#optDelay').onkeydown = onEnter(saveDelay);
 
 // ===== 開始 =====
 $('#pageVer').textContent = 'v' + PAGE_VER;
@@ -2129,15 +2807,32 @@ if (DEMO) {
   $('#demoTag').hidden = false;
   $('#demoLink').textContent = '離開示範模式';
   $('#demoLink').href = location.pathname;
+} else if (PC) {  // 電腦版（video.py --listen 開的）：不用藍牙、不用選手錶
+  $('#pcTag').hidden = false;
+  document.title = 'CyberWatch 電腦';
+  $('#bleIntro').hidden = true;
+  $('#pcIntro').hidden = false;
+  $('#syncBtn').textContent = '用電腦時間校時';
+  $('#shareSt').hidden = true;  // 分享給已安裝網頁的說明是手機的
+  $('#pcUrl').textContent = location.origin;  // --web-port 換過的話不是 8770
+  $('#howPc').hidden = false;
+  $('#howPhone').hidden = true;
+  $$('.pc-only').forEach(el => { el.hidden = false; });
+  pcLayout();
+  if (PC_APP) {
+    sessionStorage.setItem('pcapp', '1');
+    if (location.search) history.replaceState(null, '', location.pathname);  // ?pcapp 拿掉
+    fitAppWindow();
+  }
 } else if (!navigator.bluetooth) {
   $('#unsupported').hidden = false;
 }
-$('#autoNote').hidden = !navigator.bluetooth || DEMO;
+$('#autoNote').hidden = !navigator.bluetooth || DEMO || PC;
 $('#autoNote').innerHTML = CAN_AUTO ? '打開網頁會<b>自動連上</b>以前選過的手錶（剛開 Chrome 實驗功能時要再選一次）。'
   : '想要<b>打開網頁就自動連上</b>、不用每次選手錶：在 Chrome 網址列輸入 <b class="k">chrome://flags</b>，'
   + '搜尋下面兩個、都改成 <b>Enabled</b>，按 <b>Relaunch</b> 重開 Chrome，再回來按「連線」選手錶一次，之後就會自己連。'
   + '<br>・Experimental Web Platform features<br>・Use the new permissions backend for Web Bluetooth';
-showTab(sessionStorage.getItem('tab') || 'status');
+showTab(sessionStorage.getItem('tab') || (PC ? 'video' : 'status'));
 setState('idle');
 // 分享進來的網址：網址列的參數拿掉（重新整理才不會再送一次）
 const startHref = location.href;
