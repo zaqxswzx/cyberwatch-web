@@ -78,6 +78,7 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .endbox { border: 1px solid var(--line); color: var(--text); padding: 10px 12px; font-size: 14px; margin-top: 10px; overflow-wrap: anywhere; }
 .endbox[data-k=ok] { border-color: var(--c); color: var(--c); }
 .endbox[data-k=err] { border-color: var(--p); color: #ffd3de; }
+.endbox[data-k=retry] { border-color: var(--y); color: var(--y); }
 .endbox small { display: block; color: var(--dim); font-size: 12px; margin-top: 4px; }
 ol { margin: 0; padding-left: 22px; }
 ol li { margin: 4px 0; }
@@ -642,7 +643,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
 // 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
 const PROTO = 6;
-const PAGE_VER = '2026-12-15.2';
+const PAGE_VER = '2026-12-15.3';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const PC_REQ_TIMEOUT = 12000;  // 電腦版：video.py 轉給手錶前可能要等手錶剛結束影片、不丟資料（最多 3 秒），再等手錶回應
 const PC_RETRY_MS = 3000;      // 電腦版：連不上 video.py 時每 3 秒再試（一直試：video.py 晚點才開也會自己連上）
@@ -953,9 +954,17 @@ class DemoLink {
       this.plK = -1;
       const t = '示範影片 ' + m.url.replace(/^https?:\/\//, '').slice(0, 24);
       later(1800, () => this.setPc({ st: 'play', t }));
-      // 網址有 noreply：假裝播到一半手錶沒回應（2026-12-15 使用者遇到的）
-      if (/noreply/.test(m.url)) later(7000, () => this.setPc({ st: 'idle', t, end: 'err', err: '手錶 5 秒沒有回應（USB 傳輸卡住了，或手錶重開機了）' }));
-      else later(16000, () => this.setPc({ st: 'idle', t, end: 'done' }));
+      // 網址有 noreply：假裝播到一半手錶沒回應（2026-12-15 使用者遇到的），自動重試 3 次都不行；
+      // retry：播到一半 YouTube 斷了，自動重試一次就好了
+      const why = '手錶 5 秒沒有回應（USB 傳輸卡住了，或手錶重開機了）';
+      if (/noreply/.test(m.url)) {
+        for (let i = 1; i <= 3; i++) later(5000 + i * 2000, () => this.setPc({ st: 'load', t, err: why, rt: i }));
+        later(13000, () => this.setPc({ st: 'idle', t, end: 'err', err: why, rt: 3 }));
+      } else if (/retry/.test(m.url)) {
+        later(6000, () => this.setPc({ st: 'load', t, err: '播到 0:04 就停了（全長 10:35）：partial file', rt: 1 }));
+        later(8500, () => this.setPc({ st: 'play', t }));
+        later(16000, () => this.setPc({ st: 'idle', t, end: 'done' }));
+      } else later(16000, () => this.setPc({ st: 'idle', t, end: 'done' }));
     }
   }
   // 假電腦從清單的第 k 部開始播：準備 1.2 秒、播 7 秒，接著下一部
@@ -1105,7 +1114,8 @@ function onEvent(m) {
   }
   if (m.ev === 'pc' && m.pc) {  // 電腦的狀態變了
     const prev = setPc(m.pc);
-    if (m.pc.st === 'play' && prev.st !== 'play') toast('手錶開始播放' + (m.pc.t ? '：' + m.pc.t : ''));
+    if (m.pc.st === 'play' && prev.st !== 'play') toast((prev.rt ? '接著播放' : '手錶開始播放') + (m.pc.t ? '：' + m.pc.t : ''));
+    else if (m.pc.st === 'load' && m.pc.rt && m.pc.rt !== prev.rt) toast(endInfo(m.pc).text);  // 播放中斷了，自動重試（電腦在處理，不用紅色）
     else if (m.pc.st === 'idle' && (m.pc.end !== prev.end || m.pc.err !== prev.err || prev.st === 'play' || prev.st === 'load')) {
       const e = endInfo(m.pc);  // 播完了、出錯停了（按了停止的不用說：自己按的）
       if (e && e.k !== 'stop') toast(m.pc.end === 'done' && e.sub ? e.text + '：' + e.sub : e.text, e.k === 'err');
@@ -2188,10 +2198,15 @@ const PC_ST = { off: '電腦沒有在等', idle: '等待中', load: '準備中�
 // 回傳 { k: ok / err / stop, text, sub }；沒有結果回傳 null。舊的電腦程式、韌體沒有 end：有 err 就當出錯
 const END_ZH = { done: '播完了', all: '播放清單全部播完了', stop: '停止了（按了停止）', swipe: '停止了（在手錶上往右滑）',
   switch: '停了：手錶切到別的畫面（例如計時器時間到）' };
+// 電腦自動重試（rt，video.py 的 Listener.play()）：準備中 + rt = 正在第幾次重試（同一部從停的地方接著播）；
+// 出錯停了 + rt = 重試了幾次都沒成功
 function endInfo(p) {
-  if (!p || p.st !== 'idle') return null;
+  if (!p) return null;
   const t = p.t || '';
-  if (p.end === 'err' || (!p.end && p.err)) return { k: 'err', text: '出錯停了：' + (p.err || '原因不明（看電腦程式的記錄）'), sub: t && '停在：' + t };
+  if (p.st === 'load' && p.rt) return { k: 'retry', text: `播放中斷了，自動重試（第 ${p.rt} 次）：從停的地方接著播`, sub: p.err ? '原因：' + p.err : '' };
+  if (p.st !== 'idle') return null;
+  if (p.end === 'err' || (!p.end && p.err)) return { k: 'err', text: '出錯停了：' + (p.err || '原因不明（看電腦程式的記錄）'),
+    sub: (p.rt ? `自動重試了 ${p.rt} 次都沒成功。` : '') + (t && '停在：' + t) };
   if (!END_ZH[p.end]) return null;
   if (p.end === 'all') return { k: 'ok', text: END_ZH.all, sub: p.err ? '最後一部沒播成：' + p.err : t && '最後一部：' + t };
   return { k: p.end === 'done' ? 'ok' : 'stop', text: END_ZH[p.end], sub: t };
@@ -2202,14 +2217,14 @@ function renderPc() {
   const p = app.state === 'ready' && hasVideo() ? app.pc : null;
   const st = p ? p.st : '';
   const paused = PC && st === 'play' && !!p.paused;  // 電腦版按了暫停
-  $('#pcSt').textContent = !p ? '—' : paused ? '已暫停' : PC_ST[st] || st;
+  $('#pcSt').textContent = !p ? '—' : paused ? '已暫停' : st === 'load' && p.rt ? '重試中…' : PC_ST[st] || st;
   $('#pcSt').dataset.st = paused ? 'pause' : st;
   const idleHint = PC && st === 'idle';  // 電腦版的「現在播放」沒在播時寫怎麼開始
   $('#pcTitle').textContent = st === 'off' ? '手錶用 USB 插著電腦，電腦打開 CyberWatch（或執行 video.py --listen）後會變成「等待中」'
     : (st === 'load' || st === 'play') && p.t ? p.t
     : idleHint ? '貼上網址按「在手錶播放」，或用手機分享影片，就會在手錶上播。' : '';
   $('#pcTitle').classList.toggle('hint', st === 'off' || idleHint);
-  const e = st === 'idle' ? endInfo(p) : null;  // 上一部怎麼結束的：播完了還是出錯停了
+  const e = endInfo(p);  // 上一部怎麼結束的：播完了還是出錯停了；自動重試中
   $('#pcEnd').hidden = !e;
   $('#pcEnd').dataset.k = e ? e.k : '';
   $('#pcEnd').textContent = e ? e.text : '';
