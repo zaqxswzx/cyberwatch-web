@@ -310,6 +310,8 @@ html.pc #pcTip { position: absolute; bottom: 16px; transform: translateX(-50%); 
 .pc-ctl #ctlPause { min-width: 112px; }
 .pc-ctl #ctlStop { margin-left: auto; }
 .pc-ctl svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
+.pc-vol { margin-top: 12px; }
+.pc-vol svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 html.pc #vidStop { display: none; }  /* 電腦版的停止在現在播放那格 */
 html.pc #plBox { max-height: max(220px, calc(100vh - 530px)); }  /* 一般大小的視窗整頁不用捲 */
 html.pc #plList .pli { min-height: 42px; padding: 7px 12px; }
@@ -523,8 +525,10 @@ html.pc #log { max-height: 50vh; }
         <button class="btn" id="ctlPause"></button>
         <button class="btn ghost" id="ctlFwd" title="快轉 10 秒（→）">+10 秒</button>
         <button class="btn ghost" id="ctlNext" title="下一部" aria-label="下一部"><svg viewBox="0 0 16 16"><path d="M12 2h2v12h-2zM2 2v12l9-6z"/></svg></button>
+        <button class="btn ghost" id="ctlReload" title="重新連線：重新讀網址，從現在的地方接著播（畫面卡住、換了網路時用）"><svg viewBox="0 0 16 16"><path d="M8 2a6 6 0 1 0 5.66 8h-2.2A4 4 0 1 1 8 4c1.1 0 2.1.45 2.83 1.17L8.5 7.5H14V2l-1.75 1.75A6 6 0 0 0 8 2z"/></svg>重新連線</button>
         <button class="btn ghost" id="ctlStop" title="停止" aria-label="停止"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>
       </div>
+      <div class="row pc-vol" id="pcVol" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.4"/></svg><input type="range" id="pcVolume" min="0" max="100" step="5" aria-label="音量" title="音量（馬上變）"><span class="val" id="pcVolumeVal">--</span></div>
       <div class="sub" id="pcUsb" hidden></div>
       <div class="endbox" id="pcEnd" hidden></div>
     </div>
@@ -540,7 +544,7 @@ html.pc #log { max-height: 50vh; }
     <div class="card" id="plCard">
       <h3>播放清單 <small>PLAYLIST</small></h3>
       <div class="seg" id="plOrder"><button data-v="0">照順序播</button><button data-v="1">隨機播</button></div>
-      <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時，從清單裡點開一部再分享的話，先播那一部。</p></details>
+      <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時全部打亂，第一部也是隨機的。</p></details>
       <div class="warn" id="plOld" hidden>手錶韌體太舊：不能隨機播、看清單，請更新手錶韌體。</div>
       <div class="sub" id="plInfo" style="margin-top:12px" hidden></div>
       <div id="plBox" hidden><ul class="list" id="plList"></ul></div>
@@ -559,7 +563,7 @@ html.pc #log { max-height: 50vh; }
       <div class="row"><input type="range" id="optVolume" min="0" max="100" step="5" data-need><span class="val" id="optVolumeVal">--</span></div>
       <div class="sub opt-lbl">畫面延遲</div>
       <div class="row"><input type="number" id="optDelay" min="-2000" max="2000" step="10" inputmode="numeric" data-need><span class="sub">毫秒</span><button class="btn ghost sm" id="optDelaySave" data-need>套用</button></div>
-      <details class="help"><summary>說明</summary><p class="note">下一部影片開始照新的設定（正在播的不變），存在這台電腦，下次打開也一樣。<br>方向：「自動」照手錶怎麼拿著轉（手錶裡的六軸感測器）：直著拿不轉、往左轉著看轉 90°、往右轉著看轉 270°、倒過來轉 180°，播放中轉手錶，畫面也跟著轉（拿穩後 1 秒內）。手錶平放在桌上看不出方向，用最後一次立起來時的。也可以固定一個方向：手錶橫著看畫面比較大，轉 90° = 手錶往左轉著看，270° = 往右轉。<br>手錶放大：越大越順、越糊；1 倍最清楚但最慢。<br>聲音、音量：電腦播的聲音（手錶沒有喇叭）。<br>畫面延遲：聲音和畫面對不上時調，例如藍牙耳機約 200；負的 = 畫面早一點。<br>用指令開（python scripts/video.py --listen --rotate 90 這樣）的話，指令寫的優先。</p></details>
+      <details class="help"><summary>說明</summary><p class="note">音量馬上變（正在播的也是；「現在播放」下面也有一條）；其他的下一部影片開始照新的設定（正在播的不變）。都存在這台電腦，下次打開也一樣。<br>方向：「自動」照手錶怎麼拿著轉（手錶裡的六軸感測器）：直著拿不轉、往左轉著看轉 90°、往右轉著看轉 270°、倒過來轉 180°，播放中轉手錶，畫面也跟著轉（拿穩後 1 秒內）。手錶平放在桌上看不出方向，用最後一次立起來時的。也可以固定一個方向：手錶橫著看畫面比較大，轉 90° = 手錶往左轉著看，270° = 往右轉。<br>手錶放大：越大越順、越糊；1 倍最清楚但最慢。<br>聲音、音量：電腦播的聲音（手錶沒有喇叭）。<br>畫面延遲：聲音和畫面對不上時調，例如藍牙耳機約 200；負的 = 畫面早一點。<br>用指令開（python scripts/video.py --listen --rotate 90 這樣）的話，指令寫的優先。</p></details>
     </div>
     <details class="card how">
       <summary>怎麼用</summary>
@@ -567,8 +571,8 @@ html.pc #log { max-height: 50vh; }
       <ol>
         <li>手錶用 USB 插在電腦上，雙擊桌面（或開始功能表）的 <b class="k">CyberWatch</b>：電腦程式自己在背景開好，就打開這個視窗。</li>
         <li>貼上 YouTube 等網址按「在手錶播放」。手機分享的也會顯示在這裡；播放清單列在「播放清單」，點一部就跳過去。</li>
-        <li>畫面在手錶、聲音在電腦。播放中可以點、拖進度條跳到別的地方，按暫停（空白鍵）、倒退 / 快轉 10 秒（← →）、上一部 / 下一部；按停止或在手錶上往右滑結束。方向、放大、音量在「播放設定」。</li>
-        <li>暫停時手錶停在那一張（暫停中拖進度條，手錶換成那裡的畫面）。暫停超過 10 分鐘，手錶先回到原本的畫面，按繼續再回來接著播。</li>
+        <li>畫面在手錶、聲音在電腦。播放中可以點、拖進度條跳到別的地方，按暫停（空白鍵）、倒退 / 快轉 10 秒（← →）、上一部 / 下一部；按停止或在手錶上往右滑結束。下面那條是音量，拖了馬上變。藍牙耳機（或鍵盤）的播放 / 暫停鍵也能暫停 / 繼續，耳機按兩下（下一首）= 播放清單的下一部。方向、放大在「播放設定」。</li>
+        <li>暫停時手錶換成暫停的卡片（❚❚），在手錶上點一下、按繼續或耳機的播放鍵就接著播。</li>
         <li>關掉這個視窗，電腦程式還在背景（手機分享的照樣播）。要結束按左下角的「結束電腦程式」：燒錄手錶韌體、改用指令開之前要先結束（不然手錶的 USB 被它開著）。</li>
       </ol>
       <p class="note">播放中手錶的 USB 在傳畫面：「狀態」的電量是播放前讀到的，錶面、倒數、任務、設定要停止或播完才能改。</p>
@@ -643,7 +647,7 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
 // 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
 const PROTO = 6;
-const PAGE_VER = '2026-12-15.3';
+const PAGE_VER = '2026-12-17.2';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const PC_REQ_TIMEOUT = 12000;  // 電腦版：video.py 轉給手錶前可能要等手錶剛結束影片、不丟資料（最多 3 秒），再等手錶回應
 const PC_RETRY_MS = 3000;      // 電腦版：連不上 video.py 時每 3 秒再試（一直試：video.py 晚點才開也會自己連上）
@@ -1041,7 +1045,7 @@ const app = {
   dev: null, link: null, hello: null, status: null, set: null,
   offset: null,      // 手錶時間 − 手機時間（毫秒）
   autoSynced: false, userClosed: false, retry: 0, retryTimer: 0,
-  pcQuit: false, optDrag: false,  // 電腦版：按了「結束電腦程式」、正在拖音量
+  pcQuit: false, volDrag: false,  // 電腦版：按了「結束電腦程式」、正在拖音量
   note: null, days: null, tasks: null,  // 手錶上的錶面文字、倒數日、任務（null = 還沒讀到）
   pc: null,          // 電腦（video.py --listen）的狀態 {st,t,err,pl,k}，手錶給的（電腦版：video.py 給的，多了 usb、usbBusy、busy、pos、dur、opt）
   pcAt: 0,           // 收到 pc 的時間（電腦版：播到第幾秒從這裡往前推）
@@ -2250,7 +2254,7 @@ function renderPc() {
   renderOpts();
 }
 
-// 電腦版：播放設定（video.py 的 --rotate、--scale、--mute、--volume、--delay，在 pc.opt）。下一部開始照新的
+// 電腦版：播放設定（video.py 的 --rotate、--scale、--mute、--volume、--delay，在 pc.opt）。下一部開始照新的（音量馬上變）
 function renderOpts() {
   const o = PC && app.state === 'ready' && app.pc && app.pc.opt;
   $('#optCard').hidden = !o;
@@ -2261,7 +2265,7 @@ function renderOpts() {
   rn.hidden = o.rotate !== 'auto';
   if (!rn.hidden) rn.textContent = rotNowText(app.pc);
   const vol = $('#optVolume');
-  if (!app.optDrag) vol.value = o.volume;  // 拖到一半不要跳回去
+  if (!app.volDrag && !volBusy) vol.value = o.volume;  // 拖到一半、還在送的時候不要跳回去
   $('#optVolumeVal').textContent = vol.value;
   if (document.activeElement !== $('#optDelay')) $('#optDelay').value = o.delay;
 }
@@ -2362,13 +2366,49 @@ const pcListK = () => {
   const p = app.pc, pl = app.pl;
   return p && pl && p.pl && pl.id === p.pl && p.k >= 0 ? p.k : -1;
 };
+// 音量：拖的時候就送（pcset volume；video.py 改正在播的 ffplay 的音量，馬上變）。一次只送一則，拖得快的話只送最後的
+let volBusy = false, volWant = null;
+function onVolInput(v) {
+  app.volDrag = true;
+  for (const id of ['#pcVolume', '#optVolume']) $(id).value = v;
+  $('#pcVolumeVal').textContent = $('#optVolumeVal').textContent = v;
+  sendVolume(v);
+}
+async function sendVolume(v) {
+  volWant = v;
+  if (volBusy) return;
+  volBusy = true;
+  while (volWant !== null) {
+    const x = volWant;
+    volWant = null;
+    try {
+      const r = await request('pcset', { volume: x });
+      app.pc = { ...app.pc, opt: r.opt };
+    } catch (e) {
+      toast('音量沒改成：' + errText(e), true);
+      volWant = null;
+    }
+  }
+  volBusy = false;
+  renderOpts();
+  renderVol();
+}
+function renderVol() {
+  const p = app.pc, o = p && p.opt, box = $('#pcVol');
+  box.hidden = $('#pcCtl').hidden || !o || !!o.mute;  // 不放聲音：沒有音量可調
+  if (box.hidden || app.volDrag || volBusy) return;
+  $('#pcVolume').value = o.volume;
+  $('#pcVolumeVal').textContent = o.volume;
+}
 function renderCtl() {
   const p = app.pc, ctl = $('#pcCtl');
   ctl.hidden = !(PC && app.state === 'ready' && !!p && (p.st === 'play' || p.st === 'load'));
+  renderVol();
   if (ctl.hidden) return;
   const ok = pcSeekable(), paused = ok && !!p.paused;
   $('#pcBar').classList.toggle('off', !ok);
   for (const id of ['#ctlBack', '#ctlFwd', '#ctlPause']) $(id).disabled = !ok;
+  $('#ctlReload').disabled = p.st !== 'play';  // 讀網址的時候（準備中）不用
   const b = $('#ctlPause');
   if (b.dataset.v !== String(paused)) {  // 換的時候才改（滑鼠正按著時不要換掉裡面的東西）
     b.dataset.v = String(paused);
@@ -2421,6 +2461,17 @@ async function pcPause() {
     toast((on ? '沒暫停：' : '沒繼續：') + errText(e), true);
   }
 }
+// 重新連線：video.py 重新讀網址、從現在的地方接著播（畫面卡住了、開了 VPN 換了網路）
+async function pcReload() {
+  if (!app.pc || app.pc.st !== 'play') return;
+  clearTimeout(skipTimer);
+  try {
+    await request('reload');
+    toast('重新連線中，從現在的地方接著播');
+  } catch (e) {
+    toast('沒重新連線：' + errText(e), true);
+  }
+}
 function pcStep(dk) {
   const k = pcListK();
   if (k >= 0 && app.pl && k + dk >= 0 && k + dk < app.pl.total) jumpTo(k + dk);
@@ -2466,6 +2517,7 @@ $('#ctlFwd').onclick = () => pcSkip(10);
 $('#ctlPause').onclick = pcPause;
 $('#ctlPrev').onclick = () => pcStep(-1);
 $('#ctlNext').onclick = () => pcStep(1);
+$('#ctlReload').onclick = pcReload;
 $('#ctlStop').onclick = () => stopVideo();
 // 鍵盤（影片分頁）：空白鍵暫停 / 繼續、← → 倒退 / 快轉 10 秒。在輸入框、別的按鈕上不管
 document.addEventListener('keydown', e => {
@@ -2807,8 +2859,10 @@ $$('#optRotate button, #optScale button, #optMute button').forEach(b => {
   b.onclick = () => setOpt({ optRotate: 'rotate', optScale: 'scale', optMute: 'mute' }[b.parentNode.id],
     b.dataset.v === 'auto' ? 'auto' : +b.dataset.v);
 });
-$('#optVolume').oninput = () => { app.optDrag = true; $('#optVolumeVal').textContent = $('#optVolume').value; };
-$('#optVolume').onchange = () => { app.optDrag = false; setOpt('volume', +$('#optVolume').value); };
+for (const id of ['#optVolume', '#pcVolume']) {
+  $(id).oninput = e => onVolInput(+e.target.value);
+  $(id).onchange = () => { app.volDrag = false; };
+}
 $('#optDelaySave').onclick = saveDelay;
 $('#optDelay').onkeydown = onEnter(saveDelay);
 
