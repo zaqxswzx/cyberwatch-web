@@ -542,10 +542,14 @@ html.pc #log { max-height: 50vh; }
       <div class="row" style="margin-top:10px"><button class="btn" id="vidPlay" data-need>在手錶播放</button><button class="btn ghost" id="vidStop" data-need>停止</button></div>
     </div>
     <div class="card" id="plCard">
-      <h3>播放清單 <small>PLAYLIST</small></h3>
+      <h3>播放清單・頻道 <small>PLAYLIST</small></h3>
       <div class="seg" id="plOrder"><button data-v="0">照順序播</button><button data-v="1">隨機播</button></div>
-      <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單時照這個順序。隨機時全部打亂，第一部也是隨機的。</p></details>
+      <details class="help"><summary>說明</summary><p class="note">分享（或貼上網址）播放清單、YouTube 頻道時照這個順序。隨機時全部打亂，第一部也是隨機的；頻道照順序是從最新的開始。</p></details>
       <div class="warn" id="plOld" hidden>手錶韌體太舊：不能隨機播、看清單，請更新手錶韌體。</div>
+      <div class="sub opt-lbl">頻道要播哪些</div>
+      <div class="seg" id="plTabs"><button data-v="1">Videos</button><button data-v="2">Live</button><button data-v="4">Shorts</button><button data-v="7">全部</button></div>
+      <details class="help"><summary>說明</summary><p class="note">分享整個 YouTube 頻道（頻道頁的「分享」）時，讀這裡勾的（可以多選，預設 Videos；Live = 頻道以前的直播）。全部讀完就自動開始播，大頻道要讀比較久（幾千部約 1 分鐘），讀的時候手錶、這裡都會寫讀了幾部。</p></details>
+      <div class="warn" id="plTabsOld" hidden>手錶韌體太舊：分享頻道時只會播 Videos、看不到讀取進度，請更新手錶韌體。</div>
       <div class="sub" id="plInfo" style="margin-top:12px" hidden></div>
       <div id="plBox" hidden><ul class="list" id="plList"></ul></div>
       <p class="note" id="plHint">分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。</p>
@@ -645,9 +649,10 @@ const TX  = 'e2a90003-e7dd-4e57-959a-1711da31423d';  // 手錶 → 手機（noti
 // 1：狀態、校時、設定；2：加了錶面文字、倒數日、任務；3：任務的字變大（可以兩行）；
 // 4：錶面文字變大（lim.nh）、更多顏色（ncol、note.color）、App 順序（set.aord）；
 // 5：分享網址給電腦播（play、stop、status 的 pc、事件 pc）；
-// 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）
-const PROTO = 6;
-const PAGE_VER = '2026-12-17.2';
+// 6：播放清單隨機（play 的 sh）、看目前的清單、點一部跳過去（pl.get、pl.jump、pc 的 pl / k）；
+// 7：YouTube 頻道（play 的 tb、pc 的 ch / rd）
+const PROTO = 7;
+const PAGE_VER = '2026-12-18.1';
 const REQ_TIMEOUT = 5000;   // 一則請求等回應最多 5 秒（點陣圖那種長的再加，見 request()）
 const PC_REQ_TIMEOUT = 12000;  // 電腦版：video.py 轉給手錶前可能要等手錶剛結束影片、不丟資料（最多 3 秒），再等手錶回應
 const PC_RETRY_MS = 3000;      // 電腦版：連不上 video.py 時每 3 秒再試（一直試：video.py 晚點才開也會自己連上）
@@ -816,7 +821,7 @@ class PcLink {
 // ===== 傳輸：假手錶（?demo） =====
 const scale565 = (v, f) => (Math.round((v >> 11 & 31) * f) << 11) | (Math.round((v >> 5 & 63) * f) << 5) | Math.round((v & 31) * f);
 const DEMO_HELLO = {
-  proto: 6, fw: 'Dec 10 2026 18:02:13 (demo)', mtu: 256,
+  proto: 7, fw: 'Dec 18 2026 18:02:13 (demo)', mtu: 256,
   apps: [[2, 'TIMER'], [3, 'REMOTE'], [5, 'MEDIA'], [6, 'MUSIC'], [4, 'SETTINGS'], [7, 'THEME'], [8, 'TASKS']],
   styles: ['CYBER', 'WIZARD', 'HUD', 'MINIMAL', 'CORNER'],
   themes: [['NORMAL', 57116, 65535, 17599], ['NEON', 65377, 1951, 63821], ['OUTRUN', 64741, 63988, 35679],
@@ -844,6 +849,7 @@ class DemoLink {
     this.pcTimers = [];
     this.pl = null;            // 假電腦的播放清單 {id,name,items,sh}（網址有 list= 才有；list=big 是 530 部，測只存前 500 部）
     this.plK = -1;
+    this.ch = '';              // 假電腦的頻道（網址是 youtube.com/@… 才有；讀 4 秒）：事件都帶 ch
     window.demoPc = on => { this.setPc(on ? { st: 'idle' } : { st: 'off' }); return this.pc.st; };  // 測試用：電腦開 / 關
     window.demoWatchTap = id => {  // 測試用：假裝在手錶上勾了任務
       const t = this.tasks.find(x => x.id === id);
@@ -914,7 +920,8 @@ class DemoLink {
   }
   // 假電腦：狀態變了就跟手錶一樣送事件（網址有 bad → 假裝 yt-dlp 讀不了；有 list= → 假裝是播放清單，一部播 7 秒）
   setPc(pc) {
-    this.pc = { ...pc, ...(this.pl && pc.st !== 'off' ? { pl: this.pl.id, k: this.plK } : {}) };
+    this.pc = { ...pc, ...(this.pl && pc.st !== 'off' ? { pl: this.pl.id, k: this.plK } : {}),
+      ...(this.ch && pc.st !== 'off' ? { ch: this.ch } : {}) };
     this.onLine && this.onLine(JSON.stringify({ ev: 'pc', pc: this.pc }));
   }
   clearPcTimers() {
@@ -941,8 +948,21 @@ class DemoLink {
     if (this.pc.st === 'off') { r.err = 'no pc'; return; }
     this.clearPcTimers();
     const later = (ms, fn) => this.pcTimers.push(setTimeout(fn, ms));
-    later(0, () => this.setPc({ st: 'load' }));
-    if (/bad/.test(m.url)) later(1800, () => this.setPc({ st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable', end: 'err' }));
+    const ch = m.url.match(/youtube\.com\/(@[^/?#]+|channel\/[\w-]+)/);
+    if (!ch) later(0, () => { this.ch = ''; this.setPc({ st: 'load' }); });
+    if (ch) {
+      // 頻道：讀 4 秒（每 0.5 秒多 60 部 × 選了幾個分頁），讀完照播放清單播（tb 是網頁勾的）
+      const tb = m.tb >= 1 && m.tb <= 7 ? m.tb : 1, h = decodeURIComponent(ch[1]), name = `示範頻道 ${h}（${tabsText(tb)}）`;
+      const per = [1, 2, 4].filter(b => tb & b).length * 60;
+      later(0, () => { this.ch = h; this.setPc({ st: 'load', t: `${h}（${tabsText(tb)}）`, rd: 0 }); });
+      for (let i = 1; i <= 8; i++) later(i * 500, () => this.setPc({ st: 'load', t: name, rd: Math.round(per * i / 8 * 1.7) }));
+      later(4300, () => {
+        const items = Array.from({ length: Math.round(per * 1.7) }, (_, i) => `${h} 的影片 ${i + 1}`);
+        if (m.sh) for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
+        this.pl = { id: 1 + Math.floor(Math.random() * 2e9), name, items, sh: m.sh ? 1 : 0 };
+        this.playFrom(0);
+      });
+    } else if (/bad/.test(m.url)) later(1800, () => this.setPc({ st: 'idle', err: 'yt-dlp 讀不了這個網址：[youtube] xxxxxxxxxxx: Video unavailable', end: 'err' }));
     else if (/[?&]list=/.test(m.url)) {
       later(1500, () => {
         const names = ['開場：城市夜景空拍', '第一章 霓虹街道上的追逐（4K 收藏版，標題比較長的會換行）', '貓咪睡午覺 10 分鐘', '下雨聲・讀書用',
@@ -1120,6 +1140,7 @@ function onEvent(m) {
     const prev = setPc(m.pc);
     if (m.pc.st === 'play' && prev.st !== 'play') toast((prev.rt ? '接著播放' : '手錶開始播放') + (m.pc.t ? '：' + m.pc.t : ''));
     else if (m.pc.st === 'load' && m.pc.rt && m.pc.rt !== prev.rt) toast(endInfo(m.pc).text);  // 播放中斷了，自動重試（電腦在處理，不用紅色）
+    else if (m.pc.rd != null && prev.rd == null) toast('讀取頻道中：' + (m.pc.t || m.pc.ch || '') + '（讀完就自動開始播）');
     else if (m.pc.st === 'idle' && (m.pc.end !== prev.end || m.pc.err !== prev.err || prev.st === 'play' || prev.st === 'load')) {
       const e = endInfo(m.pc);  // 播完了、出錯停了（按了停止的不用說：自己按的）
       if (e && e.k !== 'stop') toast(m.pc.end === 'done' && e.sub ? e.text + '：' + e.sub : e.text, e.k === 'err');
@@ -2212,7 +2233,7 @@ function endInfo(p) {
   if (p.end === 'err' || (!p.end && p.err)) return { k: 'err', text: '出錯停了：' + (p.err || '原因不明（看電腦程式的記錄）'),
     sub: (p.rt ? `自動重試了 ${p.rt} 次都沒成功。` : '') + (t && '停在：' + t) };
   if (!END_ZH[p.end]) return null;
-  if (p.end === 'all') return { k: 'ok', text: END_ZH.all, sub: p.err ? '最後一部沒播成：' + p.err : t && '最後一部：' + t };
+  if (p.end === 'all') return { k: 'ok', text: p.ch ? '頻道全部播完了' : END_ZH.all, sub: p.err ? '最後一部沒播成：' + p.err : t && '最後一部：' + t };
   return { k: p.end === 'done' ? 'ok' : 'stop', text: END_ZH[p.end], sub: t };
 }
 const findUrl = s => { const m = String(s || '').match(/https?:\/\/[^\s<>"']+/i); return m ? m[0] : null; };
@@ -2221,10 +2242,12 @@ function renderPc() {
   const p = app.state === 'ready' && hasVideo() ? app.pc : null;
   const st = p ? p.st : '';
   const paused = PC && st === 'play' && !!p.paused;  // 電腦版按了暫停
-  $('#pcSt').textContent = !p ? '—' : paused ? '已暫停' : st === 'load' && p.rt ? '重試中…' : PC_ST[st] || st;
+  const reading = st === 'load' && p.rd != null;  // 正在讀 YouTube 頻道（大頻道要 1 分鐘以上）
+  $('#pcSt').textContent = !p ? '—' : paused ? '已暫停' : reading ? '讀取頻道中…' : st === 'load' && p.rt ? '重試中…' : PC_ST[st] || st;
   $('#pcSt').dataset.st = paused ? 'pause' : st;
   const idleHint = PC && st === 'idle';  // 電腦版的「現在播放」沒在播時寫怎麼開始
   $('#pcTitle').textContent = st === 'off' ? '手錶用 USB 插著電腦，電腦打開 CyberWatch（或執行 video.py --listen）後會變成「等待中」'
+    : reading ? `頻道：${p.t || p.ch || ''}・已讀 ${p.rd} 部（讀完就自動開始播）`
     : (st === 'load' || st === 'play') && p.t ? p.t
     : idleHint ? '貼上網址按「在手錶播放」，或用手機分享影片，就會在手錶上播。' : '';
   $('#pcTitle').classList.toggle('hint', st === 'off' || idleHint);
@@ -2232,8 +2255,7 @@ function renderPc() {
   $('#pcEnd').hidden = !e;
   $('#pcEnd').dataset.k = e ? e.k : '';
   $('#pcEnd').textContent = e ? e.text : '';
-  if (e && e.sub) $('#pcEnd').append(Object.assign(document.createElement('small'), { textContent: e.sub }));
-  $('#pcUsb').hidden = !(PC && p);
+  if (e && e.sub) $('#pcEnd').append(Object.assign(document.createElement('small'), { textContent: e.sub }));  $('#pcUsb').hidden = !(PC && p);
   $('#pcUsb').textContent = !(PC && p) ? '' : pcUsb() ? `手錶：USB（${p.usb}）${pcBusy() ? '・正在傳畫面' : ''}`
     : noUsbText();
   renderPos();
@@ -2631,13 +2653,28 @@ function setShuffle(on) {
   renderPlOrder();
   toast(on ? '之後分享的播放清單會隨機播' : '之後分享的播放清單照順序播');
 }
-// op play 的參數：隨機開著就加 sh（舊韌體不送）
-const playArgs = url => ({ url, ...(getShuffle() && hasPlaylist() ? { sh: 1 } : {}) });
+// YouTube 頻道要播哪些（2026-12-18）：bitmask 1 Videos、2 Live、4 Shorts，記在手機上（預設 Videos）。協定 7 才有
+const hasChannel = () => PC || !!(app.hello && app.hello.proto >= 7);
+function getTabs() { try { const v = +localStorage.getItem('cwTabs'); return v >= 1 && v <= 7 ? v : 1; } catch { return 1; } }
+const TAB_NAMES = [[1, 'Videos'], [2, 'Live'], [4, 'Shorts']];
+const tabsText = tb => TAB_NAMES.filter(([b]) => tb & b).map(([, n]) => n).join(' + ');
+function setTabs(v) {
+  v = v >= 1 && v <= 7 ? v : 1;  // 全部取消 → Videos
+  try { localStorage.setItem('cwTabs', String(v)); } catch {}
+  renderPlOrder();
+}
+// 點一個：全部 = 三個都勾；其他 = 切換那一個（最後一個取消的話 Videos 勾回來）
+function clickTab(bit) { setTabs(bit === 7 ? 7 : getTabs() ^ bit); }
+// op play 的參數：隨機開著就加 sh（舊韌體不送）；頻道要播哪些 tb（不是頻道電腦不理）
+const playArgs = url => ({ url, ...(getShuffle() && hasPlaylist() ? { sh: 1 } : {}), ...(hasChannel() ? { tb: getTabs() } : {}) });
 
 function renderPlOrder() {
   const on = getShuffle() ? 1 : 0;
   $$('#plOrder button').forEach(b => b.classList.toggle('on', +b.dataset.v === on));
   $('#plOld').hidden = !(app.state === 'ready' && !hasPlaylist());
+  const tb = getTabs();
+  $$('#plTabs button').forEach(b => { const v = +b.dataset.v; b.classList.toggle('on', v === 7 ? tb === 7 : !!(tb & v)); });
+  $('#plTabsOld').hidden = !(app.state === 'ready' && hasPlaylist() && !hasChannel());
 }
 
 // 手錶說的清單編號（pc.pl）跟手上的不一樣就重新讀，一次 PL_PAGE 部、邊讀邊顯示；斷線了下次連上從斷掉的地方接著讀
@@ -2677,11 +2714,12 @@ function renderPlaylist() {
   const pl = app.pl, p = app.pc || {};
   $('#plBox').hidden = $('#plInfo').hidden = !pl;
   $('#plHint').textContent = pl ? '點一部就從那一部開始播，播完接著往下。'
-    : '分享播放清單後，這裡會列出裡面的影片，點一部就跳到那一部播。';
+    : '分享播放清單或 YouTube 頻道後，這裡會列出裡面的影片，點一部就跳到那一部播。';
   if (!pl) { plListSig = ''; plShownK = null; $('#plList').innerHTML = ''; return; }
   const k = p.pl === pl.id && p.st !== 'off' ? p.k : -1;
   const ready = app.state === 'ready';
-  $('#plInfo').textContent = [pl.name || '播放清單', `${pl.total || pl.n || '?'} 部`, pl.sh ? '隨機順序' : '',
+  const chan = p.pl === pl.id && !!p.ch;  // 這個清單是 YouTube 頻道（電腦說的 ch）
+  $('#plInfo').textContent = [chan ? '頻道：' + (pl.name || p.ch) : pl.name || '播放清單', `${pl.total || pl.n || '?'} 部`, pl.sh ? '隨機順序' : '',
     !pl.done ? `讀取中 ${pl.items.length}/${pl.n || '?'}` : pl.total > pl.n ? `只列出前 ${pl.n} 部` : ''].filter(Boolean).join(' · ');
   const listSig = [pl.id, pl.items.length, ready].join();
   if (listSig !== plListSig) {
@@ -2848,6 +2886,7 @@ $('#vidUrl').onkeydown = onEnter(playInput);
 $('#vidPlay').onclick = playInput;
 $('#vidStop').onclick = stopVideo;
 $$('#plOrder button').forEach(b => { b.onclick = () => setShuffle(b.dataset.v === '1'); });
+$$('#plTabs button').forEach(b => { b.onclick = () => clickTab(+b.dataset.v); });
 $('#plList').onclick = e => {
   const b = e.target.closest('li[data-k] button');
   if (b && !b.disabled) jumpTo(+b.parentNode.dataset.k);
